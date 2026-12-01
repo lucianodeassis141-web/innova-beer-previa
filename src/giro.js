@@ -1,0 +1,509 @@
+// Regras do Giro: venda, estoque por lote, validade, compra, transferência, quebra, inventário, caixa e relatórios.
+// Dinheiro sempre em centavos (inteiro). Datas em hora local, texto 'AAAA-MM-DD HH:MM:SS'.
+
+export class Erro extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+
+const p2 = (n) => String(n).padStart(2, '0');
+export const iso = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+export const diaDe = (d) => iso(d).slice(0, 10);
+export const somarDias = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+export const inicioDoDia = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const dataLocal = (s) => { const [a, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(a, m - 1, d); };
+const diasEntre = (a, b) => Math.round((inicioDoDia(b) - inicioDoDia(a)) / 86400e3);
+import { BAIRROS, bairro as acharBairro } from './bairros.js';
+export const CANAIS = { balcao: 'Balcão', ze: 'Zé Delivery', ifood: 'iFood' };
+// Taxa de cada canal sobre a venda (%). Valores de exemplo até o Warley passar os dele:
+// balcão = maquininha; iFood = plano básico (12% de comissão + 3,2% do pagamento online); Zé = a confirmar com ele.
+export const TAXAS_PADRAO = { balcao: 1.9, ze: 12, ifood: 15.2 };
+export const MOTIVOS_QUEBRA = ['Vencido', 'Garrafa quebrada', 'Lata amassada', 'Consumo interno', 'Sumiu na contagem', 'Outro'];
+
+export function centavos(v) {
+  if (typeof v === 'number') return Math.round(v * 100);
+  const s = String(v ?? '').replace(/[^\d,.-]/g, '');
+  if (!s) return 0;
+  const n = s.includes(',') ? Number(s.replace(/\./g, '').replace(',', '.')) : Number(s);
+  if (!Number.isFinite(n)) throw new Erro('Valor não entendido.');
+  return Math.round(n * 100);
+}
+export const fone = (s) => { let d = String(s ?? '').replace(/\D/g, ''); if (d.startsWith('55') && d.length >= 12) d = d.slice(2); if (d.length === 8 || d.length === 9) d = '37' + d; if (d.length === 10) d = d.slice(0, 2) + '9' + d.slice(2); return d.length === 11 ? d : ''; };
+const inteiro = (v, msg) => { const n = Number(v); if (!Number.isInteger(n)) throw new Erro(msg); return n; };
+
+export function criarGiro(b, agoraFn = () => new Date()) {
+  const agora = () => agoraFn();
+  const t = () => iso(agora());
+  const hoje = () => diaDe(agora());
+  const cfg = () => ({ alvoDias: 7, janelaDias: 28, ...b.config('regras', {}) });
+  const taxas = () => ({ ...TAXAS_PADRAO, ...b.config('taxas', {}) });
+  const fixos = () => b.config('fixos', {});
+
+  const loja = (id) => { const l = b.um('select * from lojas where id = ? and ativa = 1', Number(id)); if (!l) throw new Erro('Loja não encontrada.', 404); return l; };
+  const produto = (id) => { const p = b.um('select * from produtos where id = ?', Number(id)); if (!p) throw new Erro('Produto não encontrado.', 404); return p; };
+  const lojas = () => b.todos('select * from lojas where ativa = 1 order by id');
+  const produtos = () => b.todos('select * from produtos where ativo = 1 order by categoria, nome');
+
+  /* ---------- estoque e ritmo ---------- */
+  const saldo = (lojaId, produtoId) => b.um('select coalesce(sum(qtd), 0) q from lotes where loja_id = ? and produto_id = ?', lojaId, produtoId).q;
+  function saldos() {
+    const m = new Map();
+    for (const r of b.todos('select loja_id, produto_id, sum(qtd) q from lotes group by loja_id, produto_id')) m.set(`${r.loja_id}:${r.produto_id}`, r.q);
+    return m;
+  }
+  // unidades vendidas por loja e produto nos últimos N dias (até agora)
+  function vendidos(dias = cfg().janelaDias, ate = agora()) {
+    const m = new Map(), de = iso(somarDias(inicioDoDia(ate), -dias));
+    for (const r of b.todos(`select v.loja_id, i.produto_id, sum(i.qtd) q from venda_itens i join vendas v on v.id = i.venda_id
+      where v.cancelada_em is null and v.criado_em >= ? and v.criado_em < ? group by v.loja_id, i.produto_id`, de, iso(inicioDoDia(ate))))
+      m.set(`${r.loja_id}:${r.produto_id}`, r.q);
+    return m;
+  }
+  const minimos = () => { const m = new Map(); for (const r of b.todos('select * from minimos')) m.set(`${r.loja_id}:${r.produto_id}`, r.minimo); return m; };
+
+  // Tirar do estoque pelo que vence primeiro (sem validade por último). Grava de qual lote saiu.
+  // Venda e transferência nunca saem de lote vencido (vencido só sai por quebra).
+  function tirar(lojaId, produtoId, qtd, ref, loteId = null, semVencido = false) {
+    let falta = qtd;
+    const corte = semVencido ? hoje() : '0000-00-00';
+    const lotes = loteId
+      ? b.todos('select * from lotes where id = ? and loja_id = ? and produto_id = ? and qtd > 0 and (validade is null or validade >= ?)', loteId, lojaId, produtoId, corte)
+      : b.todos('select * from lotes where loja_id = ? and produto_id = ? and qtd > 0 and (validade is null or validade >= ?) order by validade is null, validade, id', lojaId, produtoId, corte);
+    const saiu = [];
+    for (const l of lotes) {
+      if (!falta) break;
+      const q = Math.min(falta, l.qtd);
+      b.faz('update lotes set qtd = qtd - ? where id = ?', q, l.id);
+      b.faz('insert into consumos (ref, lote_id, qtd) values (?, ?, ?)', ref, l.id, q);
+      saiu.push({ lote: l, qtd: q }); falta -= q;
+    }
+    if (falta) {
+      const p = produto(produtoId), tem = qtd - falta;
+      const venc = semVencido ? b.um('select coalesce(sum(qtd), 0) q from lotes where loja_id = ? and produto_id = ? and validade < ?', lojaId, produtoId, hoje()).q : 0;
+      if (venc) throw new Erro(`${p.nome}: dentro da validade só tem ${tem} ${p.unidade}. Outras ${venc} estão vencidas e não podem ser vendidas: lance a quebra delas.`, 409);
+      throw new Erro(`${p.nome}: o sistema tem ${tem} ${p.unidade} ${loteId ? 'neste lote' : 'nesta loja'} e saíram ${qtd}. Confira o estoque ou faça a contagem.`, 409);
+    }
+    return saiu;
+  }
+  function por(lojaId, produtoId, qtd, validade, origem) {
+    const l = validade != null ? b.um('select id from lotes where loja_id = ? and produto_id = ? and validade = ? order by id desc limit 1', lojaId, produtoId, validade)
+      : b.um('select id from lotes where loja_id = ? and produto_id = ? and validade is null order by id desc limit 1', lojaId, produtoId);
+    if (l) b.faz('update lotes set qtd = qtd + ? where id = ?', qtd, l.id);
+    else b.faz('insert into lotes (loja_id, produto_id, validade, qtd, entrada_em, origem) values (?, ?, ?, ?, ?, ?)', lojaId, produtoId, validade, qtd, t(), origem);
+  }
+  const mov = (lojaId, produtoId, tipo, qtd, custo, motivo, ref, u) =>
+    b.faz('insert into movimentos (loja_id, produto_id, tipo, qtd, custo_cent, motivo, ref, usuario, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?, ?)', lojaId, produtoId, tipo, qtd, custo, motivo ?? null, ref ?? null, u, t());
+
+  /* ---------- preço e promoção ---------- */
+  function promoAtiva(produtoId, lojaId, quando = t()) {
+    return b.um(`select * from promocoes where produto_id = ? and (loja_id is null or loja_id = ?) and encerrada_em is null and inicio <= ? and fim >= ?
+      order by preco_cent limit 1`, produtoId, lojaId, quando, quando);
+  }
+  const precoAgora = (p, lojaId) => { const pr = promoAtiva(p.id, lojaId); return pr ? { preco: pr.preco_cent, promo: pr } : { preco: p.preco_cent, promo: null }; };
+
+  /* ---------- clientes ---------- */
+  function clientePorFone(f, nome, lojaId) {
+    const k = fone(f); if (!k) return null;
+    const c = b.um('select * from clientes where fone = ?', k);
+    if (c) { if (nome && !c.nome) b.faz('update clientes set nome = ? where id = ?', String(nome).slice(0, 60), c.id); return c; }
+    const id = Number(b.faz('insert into clientes (nome, fone, bairro, loja_id, criado_em) values (?, ?, ?, ?, ?)', String(nome || '').trim().slice(0, 60), k, '', lojaId, t()).lastInsertRowid);
+    return b.um('select * from clientes where id = ?', id);
+  }
+
+  /* ---------- venda ---------- */
+  // origem 'tela' usa o preço da loja; 'pedido' (aceite na tela de Pedidos) guarda o preço com que o pedido chegou (o Zé e o iFood podem cobrar outro preço).
+  function vender({ loja: lojaId, canal, ref, fone: f, nome, itens, bairro: nb, lat, lon }, u, origem = 'tela') {
+    const l = loja(lojaId);
+    if (!CANAIS[canal]) throw new Erro('Escolha o canal da venda.');
+    if (!Array.isArray(itens) || !itens.length) throw new Erro('A venda está sem produto.');
+    const r = ref ? String(ref).trim().slice(0, 30) : null;
+    if (canal !== 'balcao' && !r) throw new Erro(`Coloque o número do pedido do ${CANAIS[canal]}, para o mesmo pedido não entrar duas vezes.`);
+    return b.tx(() => {
+      if (r && b.um('select id from vendas where canal = ? and ref = ?', canal, r)) throw new Erro(`O pedido ${r} do ${CANAIS[canal]} já foi lançado.`, 409);
+      const c = f ? clientePorFone(f, nome, l.id) : null;
+      if (f && !c) throw new Erro('Telefone do cliente não entendido. Use DDD e número.');
+      const linhas = itens.map((i) => { const p = produto(i.produto_id); const q = inteiro(i.qtd, 'Quantidade inválida.'); if (q <= 0 || q > 2000) throw new Erro('Quantidade inválida.'); const pr = precoAgora(p, l.id); if ((origem === 'integracao' || origem === 'pedido') && i.preco_cent > 0) pr.preco = Math.round(i.preco_cent); return { p, q, ...pr }; });
+      const total = linhas.reduce((s, x) => s + x.preco * x.q, 0), custo = linhas.reduce((s, x) => s + x.p.custo_cent * x.q, 0);
+      const taxa = Math.round(total * (taxas()[canal] || 0) / 100);
+      // onde foi: o endereço do pedido do app ou o bairro do cliente do balcão
+      const bb = acharBairro(nb) || (c?.bairro ? acharBairro(c.bairro) : null);
+      const pLat = Number.isFinite(Number(lat)) && lat !== null && lat !== '' ? Number(lat) : bb ? bb.lat + (Math.random() - 0.5) * 0.004 : null;
+      const pLon = Number.isFinite(Number(lon)) && lon !== null && lon !== '' ? Number(lon) : bb ? bb.lon + (Math.random() - 0.5) * 0.004 : null;
+      const id = Number(b.faz('insert into vendas (loja_id, canal, ref, cliente_id, total_cent, custo_cent, taxa_cent, bairro, lat, lon, origem, usuario, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', l.id, canal, r, c?.id ?? null, total, custo, taxa, bb?.nome ?? null, pLat, pLon, origem, u, t()).lastInsertRowid);
+      for (const x of linhas) {
+        tirar(l.id, x.p.id, x.q, 'venda:' + id, null, true);
+        b.faz('insert into venda_itens (venda_id, produto_id, qtd, preco_cent, custo_cent, promo_id) values (?, ?, ?, ?, ?, ?)', id, x.p.id, x.q, x.preco, x.p.custo_cent, x.promo?.id ?? null);
+        mov(l.id, x.p.id, 'venda', -x.q, x.p.custo_cent, null, 'venda:' + id, u);
+      }
+      return { id, total_cent: total };
+    });
+  }
+  function cancelarVenda(id, u) {
+    return b.tx(() => {
+      const v = b.um('select * from vendas where id = ?', Number(id));
+      if (!v) throw new Erro('Venda não encontrada.', 404);
+      if (v.cancelada_em) throw new Erro('Essa venda já foi cancelada.', 409);
+      for (const c of b.todos('select c.*, l.produto_id from consumos c join lotes l on l.id = c.lote_id where c.ref = ?', 'venda:' + v.id)) {
+        b.faz('update lotes set qtd = qtd + ? where id = ?', c.qtd, c.lote_id);
+        mov(v.loja_id, c.produto_id, 'cancelamento', c.qtd, produto(c.produto_id).custo_cent, null, 'venda:' + v.id, u);
+      }
+      b.faz('update vendas set cancelada_em = ?, cancelada_por = ? where id = ?', t(), u, v.id);
+      return { ok: true };
+    });
+  }
+
+  /* ---------- compra (entrada de nota) ---------- */
+  function comprar({ loja: lojaId, fornecedor, nota, itens }, u) {
+    const l = loja(lojaId);
+    const forn = String(fornecedor ?? '').trim().slice(0, 60); if (!forn) throw new Erro('Escreva o fornecedor.');
+    if (!Array.isArray(itens) || !itens.length) throw new Erro('A nota está sem produto.');
+    return b.tx(() => {
+      const linhas = itens.map((i) => {
+        const p = produto(i.produto_id), q = inteiro(i.qtd, 'Quantidade inválida.'), c = centavos(i.custo);
+        if (q <= 0) throw new Erro('Quantidade inválida.'); if (c <= 0) throw new Erro(`${p.nome}: coloque o custo de cada unidade.`);
+        const val = p.validade ? String(i.validade || '').slice(0, 10) : null;
+        if (p.validade && !/^\d{4}-\d{2}-\d{2}$/.test(val)) throw new Erro(`${p.nome}: coloque a validade do lote.`);
+        return { p, q, c, val };
+      });
+      const total = linhas.reduce((s, x) => s + x.c * x.q, 0);
+      const id = Number(b.faz('insert into compras (loja_id, fornecedor, nota, total_cent, usuario, criado_em) values (?, ?, ?, ?, ?, ?)', l.id, forn, nota ? String(nota).slice(0, 30) : null, total, u, t()).lastInsertRowid);
+      for (const x of linhas) {
+        por(l.id, x.p.id, x.q, x.val, 'compra:' + id);
+        if (x.c !== x.p.custo_cent) { b.faz('update produtos set custo_cent = ? where id = ?', x.c, x.p.id); b.faz('insert into custos (produto_id, custo_cent, desde, origem) values (?, ?, ?, ?)', x.p.id, x.c, t(), 'compra:' + id); }
+        mov(l.id, x.p.id, 'compra', x.q, x.c, null, 'compra:' + id, u);
+      }
+      return { id, total_cent: total };
+    });
+  }
+
+  /* ---------- transferência, quebra, promoção, preço ---------- */
+  function transferir({ de, para, produto_id, qtd, lote_id }, u) {
+    const a = loja(de), z = loja(para), p = produto(produto_id), q = inteiro(qtd, 'Quantidade inválida.');
+    if (a.id === z.id) throw new Erro('Escolha outra loja para receber.'); if (q <= 0) throw new Erro('Quantidade inválida.');
+    return b.tx(() => {
+      const ref = `transf:${a.id}>${z.id}:${Date.now()}`;
+      for (const s of tirar(a.id, p.id, q, ref, lote_id ? Number(lote_id) : null, true)) por(z.id, p.id, s.qtd, s.lote.validade, ref);
+      mov(a.id, p.id, 'transferência', -q, p.custo_cent, `para ${z.nome}`, ref, u);
+      mov(z.id, p.id, 'transferência', q, p.custo_cent, `de ${a.nome}`, ref, u);
+      return { ok: true };
+    });
+  }
+  function quebrar({ loja: lojaId, produto_id, qtd, motivo, lote_id }, u) {
+    const l = loja(lojaId), p = produto(produto_id), q = inteiro(qtd, 'Quantidade inválida.');
+    if (q <= 0) throw new Erro('Quantidade inválida.');
+    if (!MOTIVOS_QUEBRA.includes(motivo)) throw new Erro('Escolha o motivo da quebra.');
+    return b.tx(() => { const ref = 'quebra:' + Date.now(); tirar(l.id, p.id, q, ref, lote_id ? Number(lote_id) : null); mov(l.id, p.id, 'quebra', -q, p.custo_cent, motivo, ref, u); return { ok: true, valor_cent: q * p.custo_cent }; });
+  }
+  function promover({ produto_id, loja: lojaId, preco, dias, motivo }, u) {
+    const p = produto(produto_id), l = lojaId ? loja(lojaId) : null, c = centavos(preco), d = inteiro(dias, 'Quantos dias?');
+    if (c <= 0 || c >= p.preco_cent) throw new Erro('O preço da promoção precisa ser menor que o preço de hoje.');
+    if (d < 1 || d > 60) throw new Erro('A promoção vai de 1 a 60 dias.');
+    const ini = t(), fim = iso(new Date(inicioDoDia(somarDias(agora(), d)).getTime() - 1000));
+    const id = Number(b.faz('insert into promocoes (produto_id, loja_id, preco_cent, inicio, fim, motivo, usuario, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?)', p.id, l?.id ?? null, c, ini, fim, motivo ? String(motivo).slice(0, 80) : null, u, t()).lastInsertRowid);
+    return { id, fim };
+  }
+  const encerrarPromo = (id, u) => { b.faz('update promocoes set encerrada_em = ? where id = ? and encerrada_em is null', t(), Number(id)); return { ok: true, u }; };
+  function mudarPreco({ produto_id, preco }, u) {
+    const p = produto(produto_id), c = centavos(preco);
+    if (c <= 0) throw new Erro('Preço inválido.');
+    if (c === p.preco_cent) return { ok: true };
+    b.tx(() => { b.faz('update produtos set preco_cent = ?, preco_desde = ? where id = ?', c, t(), p.id); b.faz('insert into precos (produto_id, preco_cent, desde, usuario) values (?, ?, ?, ?)', p.id, c, t(), u); });
+    return { ok: true };
+  }
+  function mudarMinimo({ loja: lojaId, produto_id, minimo }) {
+    const l = loja(lojaId), p = produto(produto_id), m = inteiro(minimo, 'Mínimo inválido.');
+    if (m < 0) throw new Erro('Mínimo inválido.');
+    b.faz('insert into minimos (loja_id, produto_id, minimo) values (?, ?, ?) on conflict (loja_id, produto_id) do update set minimo = excluded.minimo', l.id, p.id, m);
+    return { ok: true };
+  }
+
+  /* ---------- estoque: cobertura e compra sugerida ---------- */
+  function estoque(lojaId) {
+    const { alvoDias, janelaDias } = cfg(), S = saldos(), V = vendidos(janelaDias), M = minimos();
+    const ls = lojaId ? [loja(lojaId)] : lojas();
+    const linhas = [];
+    for (const l of ls) for (const p of produtos()) {
+      const k = `${l.id}:${p.id}`, q = S.get(k) || 0, v = V.get(k) || 0, min = M.get(k) || 0;
+      if (!q && !v && !min) continue;
+      const porDia = v / janelaDias, semana = Math.round(porDia * 7);
+      const cobertura = porDia > 0 ? q / porDia : null;
+      const falta = Math.max(0, Math.ceil(porDia * alvoDias + min - q));
+      const sugerido = falta ? Math.ceil(falta / p.fardo) * p.fardo : 0;
+      const situacao = q <= 0 && v > 0 ? 'ruptura' : q < min ? 'abaixo' : !v && q > 0 ? 'parado' : sugerido ? 'comprar' : 'ok';
+      linhas.push({ loja_id: l.id, loja: l.nome, produto_id: p.id, sku: p.sku, nome: p.nome, categoria: p.categoria, fardo: p.fardo, unidade: p.unidade,
+        estoque: q, minimo: min, semana, porDia, cobertura, sugerido, custo_cent: p.custo_cent, valor_cent: q * p.custo_cent, situacao });
+    }
+    return { alvoDias, janelaDias, linhas };
+  }
+
+  /* ---------- validade x ritmo de venda ---------- */
+  // Para cada lote com validade: no ritmo das últimas semanas, o que vence antes de vender?
+  function validade(lojaId) {
+    const { janelaDias } = cfg(), V = vendidos(janelaDias), S = saldos(), d0 = agora();
+    const lotes = b.todos(`select l.*, p.nome, p.sku, p.custo_cent, p.preco_cent, p.unidade, j.nome loja from lotes l join produtos p on p.id = l.produto_id join lojas j on j.id = l.loja_id
+      where l.qtd > 0 and l.validade is not null ${lojaId ? 'and l.loja_id = ' + Number(lojaId) : ''} order by l.loja_id, l.produto_id, l.validade, l.id`);
+    const out = []; let grupo = null, antes = 0;
+    for (const l of lotes) {
+      const k = `${l.loja_id}:${l.produto_id}`;
+      if (k !== grupo) { grupo = k; antes = 0; }
+      const porDia = (V.get(k) || 0) / janelaDias, dias = diasEntre(d0, dataLocal(l.validade));
+      const vendeAteVencer = Math.max(0, porDia * Math.max(dias, 0));
+      const sobra = Math.min(l.qtd, Math.max(0, Math.ceil(antes + l.qtd - vendeAteVencer)));
+      const diasParaVender = porDia > 0 ? (antes + l.qtd) / porDia : null;
+      antes += l.qtd;
+      if (!sobra) { if (dias <= 45) out.push({ ...base(l), dias, porDia, diasParaVender, sobra: 0, risco: 'ok' }); continue; }
+      // outra loja que venderia a sobra antes de vencer
+      let destino = null;
+      if (dias > 3) for (const o of lojas()) {
+        if (o.id === l.loja_id) continue;
+        const ko = `${o.id}:${l.produto_id}`, pd = (V.get(ko) || 0) / janelaDias, livre = Math.floor(pd * (dias - 2) - (S.get(ko) || 0));
+        if (livre >= Math.min(sobra, 6) && (!destino || livre > destino.livre)) destino = { loja_id: o.id, loja: o.nome, livre, qtd: Math.min(sobra, livre) };
+      }
+      out.push({ ...base(l), dias, porDia, diasParaVender, sobra, sobra_cent: sobra * l.custo_cent, destino, risco: dias < 0 ? 'vencido' : 'risco' });
+    }
+    function base(l) { return { lote_id: l.id, loja_id: l.loja_id, loja: l.loja, produto_id: l.produto_id, nome: l.nome, sku: l.sku, unidade: l.unidade, qtd: l.qtd, validade: l.validade, custo_cent: l.custo_cent, preco_cent: l.preco_cent, promo: promoAtiva(l.produto_id, l.loja_id) }; }
+    const ordem = { vencido: 0, risco: 1, ok: 2 };
+    out.sort((a, z) => ordem[a.risco] - ordem[z.risco] || (z.sobra_cent || 0) - (a.sobra_cent || 0) || a.dias - z.dias);
+    return { janelaDias, lotes: out, emRisco_cent: out.filter((x) => x.risco !== 'ok').reduce((s, x) => s + x.sobra_cent, 0) };
+  }
+
+  /* ---------- margem ---------- */
+  function margens() {
+    const desde = iso(somarDias(agora(), -30)), V = vendidos(28);
+    return produtos().map((p) => {
+      const antes = b.um('select custo_cent from custos where produto_id = ? and desde < ? order by desde desc, id desc limit 1', p.id, desde);
+      const ult = b.um('select desde from custos where produto_id = ? order by desde desc, id desc limit 1', p.id);
+      const custoAntes = antes ? antes.custo_cent : p.custo_cent;
+      const margem = p.preco_cent ? (p.preco_cent - p.custo_cent) / p.preco_cent : 0, margemAntes = p.preco_cent ? (p.preco_cent - custoAntes) / p.preco_cent : 0;
+      const subiu = p.custo_cent > custoAntes * 1.02 && (!ult || p.preco_desde < ult.desde);
+      let semana = 0; for (const l of lojas()) semana += (V.get(`${l.id}:${p.id}`) || 0) / 4;
+      return { produto_id: p.id, sku: p.sku, nome: p.nome, categoria: p.categoria, preco_cent: p.preco_cent, custo_cent: p.custo_cent, custoAntes_cent: custoAntes,
+        margem, margemAntes, subiu, semana: Math.round(semana), perdaSemana_cent: subiu ? Math.round(semana * (p.custo_cent - custoAntes)) : 0, preco_desde: p.preco_desde };
+    });
+  }
+
+  /* ---------- vendas: totais e séries ---------- */
+  function totais(de, ate, lojaId) {
+    const f = lojaId ? ' and loja_id = ' + Number(lojaId) : '';
+    return b.um(`select count(*) pedidos, coalesce(sum(total_cent), 0) total, coalesce(sum(custo_cent), 0) custo from vendas where cancelada_em is null and criado_em >= ? and criado_em < ?${f}`, de, ate);
+  }
+  function hoje_() {
+    const a = agora(), d0 = inicioDoDia(a), sem = somarDias(a, -7), s0 = inicioDoDia(sem);
+    const horaAgora = a.getHours();
+    const porLoja = [null, ...lojas().map((l) => l.id)].map((id) => {
+      const h = totais(iso(d0), iso(a), id), p = totais(iso(s0), iso(sem), id);
+      const serie = [], antes = [];
+      let s1 = 0, s2 = 0;
+      const hr = (dia, ate) => { const m = new Array(24).fill(0); for (const r of b.todos(`select cast(substr(criado_em, 12, 2) as integer) h, sum(total_cent) v from vendas where cancelada_em is null and criado_em >= ? and criado_em < ? ${id ? 'and loja_id = ' + id : ''} group by h`, iso(dia), iso(ate))) m[r.h] = r.v; return m; };
+      const H = hr(d0, a), P = hr(s0, somarDias(d0, -6));
+      for (let i = 9; i <= 23; i++) { s1 += H[i] || 0; s2 += P[i] || 0; serie.push(i <= horaAgora ? s1 : null); antes.push(s2); }
+      return { loja_id: id, loja: id ? loja(id).nome : 'As 3 lojas', hoje: h, semanaPassada: p, serie, antes };
+    });
+    return { agora: t(), hora: horaAgora, horas: Array.from({ length: 15 }, (_, i) => `${p2(i + 9)}h`), porLoja };
+  }
+
+  /* ---------- caixa ---------- */
+  function caixa(dia, lojaId) {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(dia || '') ? dia : hoje(), ate = iso(somarDias(dataLocal(d), 1));
+    const ls = lojaId ? [loja(lojaId)] : lojas();
+    return { dia: d, lojas: ls.map((l) => ({ loja_id: l.id, loja: l.nome, canais: Object.keys(CANAIS).map((c) => {
+      const s = b.um('select count(*) n, coalesce(sum(total_cent), 0) v from vendas where loja_id = ? and canal = ? and cancelada_em is null and criado_em >= ? and criado_em < ?', l.id, c, d + ' 00:00:00', ate);
+      const f = b.um('select * from caixas where loja_id = ? and dia = ? and canal = ?', l.id, d, c);
+      return { canal: c, nome: CANAIS[c], pedidos: s.n, sistema_cent: s.v, fechado: f ? { informado_cent: f.informado_cent, diferenca_cent: f.informado_cent - f.sistema_cent, sistemaNoFechamento_cent: f.sistema_cent, obs: f.obs, usuario: f.usuario, em: f.fechado_em } : null };
+    }) })) };
+  }
+  function fecharCaixa({ loja: lojaId, dia, canal, informado, obs }, u) {
+    const l = loja(lojaId); if (!CANAIS[canal]) throw new Erro('Canal inválido.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dia || '') || dia > hoje()) throw new Erro('Dia inválido.');
+    const v = centavos(informado); if (v < 0) throw new Erro('Valor inválido.');
+    const s = caixa(dia, l.id).lojas[0].canais.find((x) => x.canal === canal);
+    if (s.fechado) throw new Erro('Esse caixa já foi fechado.', 409);
+    if (v !== s.sistema_cent && !String(obs ?? '').trim()) throw new Erro('Deu diferença: escreva o motivo antes de fechar.');
+    b.faz('insert into caixas (loja_id, dia, canal, sistema_cent, informado_cent, obs, usuario, fechado_em) values (?, ?, ?, ?, ?, ?, ?, ?)', l.id, dia, canal, s.sistema_cent, v, obs ? String(obs).slice(0, 200) : null, u, t());
+    return { ok: true, diferenca_cent: v - s.sistema_cent };
+  }
+
+  /* ---------- inventário ---------- */
+  function abrirInventario(lojaId, u) {
+    const l = loja(lojaId);
+    if (b.um('select id from inventarios where loja_id = ? and fechado_em is null', l.id)) throw new Erro('Já tem uma contagem aberta nesta loja.', 409);
+    return b.tx(() => {
+      const id = Number(b.faz('insert into inventarios (loja_id, aberto_em, aberto_por) values (?, ?, ?)', l.id, t(), u).lastInsertRowid);
+      for (const x of estoque(l.id).linhas) b.faz('insert into contagens (inventario_id, produto_id, sistema) values (?, ?, ?)', id, x.produto_id, x.estoque);
+      return { id };
+    });
+  }
+  function inventario(id) {
+    const i = b.um('select i.*, l.nome loja from inventarios i join lojas l on l.id = i.loja_id where i.id = ?', Number(id));
+    if (!i) throw new Erro('Contagem não encontrada.', 404);
+    const itens = b.todos('select c.*, p.nome, p.sku, p.ean, p.categoria, p.custo_cent from contagens c join produtos p on p.id = c.produto_id where c.inventario_id = ? order by p.categoria, p.nome', i.id);
+    const contados = itens.filter((x) => x.contado != null);
+    return { ...i, itens, contados: contados.length, diferenca_cent: contados.reduce((s, x) => s + (x.contado - x.sistema) * x.custo_cent, 0) };
+  }
+  function contar(id, { produto_id, ean, contado, somar }) {
+    const i = b.um('select * from inventarios where id = ? and fechado_em is null', Number(id));
+    if (!i) throw new Erro('Essa contagem já foi fechada.', 409);
+    const p = ean ? b.um('select * from produtos where ean = ?', String(ean).trim()) : produto(produto_id);
+    if (!p) throw new Erro('Código de barras não cadastrado.', 404);
+    if (!b.um('select 1 from contagens where inventario_id = ? and produto_id = ?', i.id, p.id)) b.faz('insert into contagens (inventario_id, produto_id, sistema) values (?, ?, ?)', i.id, p.id, saldo(i.loja_id, p.id));
+    if (somar) b.faz('update contagens set contado = coalesce(contado, 0) + ? where inventario_id = ? and produto_id = ?', inteiro(somar, 'Quantidade inválida.'), i.id, p.id);
+    else { const n = contado === '' || contado == null ? null : inteiro(contado, 'Quantidade inválida.'); if (n != null && n < 0) throw new Erro('Quantidade inválida.'); b.faz('update contagens set contado = ? where inventario_id = ? and produto_id = ?', n, i.id, p.id); }
+    return b.um('select c.*, p.nome from contagens c join produtos p on p.id = c.produto_id where inventario_id = ? and produto_id = ?', i.id, p.id);
+  }
+  function fecharInventario(id, u) {
+    return b.tx(() => {
+      const inv = inventario(id); if (inv.fechado_em) throw new Erro('Essa contagem já foi fechada.', 409);
+      for (const x of inv.itens) {
+        if (x.contado == null || x.contado === x.sistema) continue;
+        const d = x.contado - x.sistema, ref = 'inventario:' + inv.id;
+        if (d < 0) { const tem = saldo(inv.loja_id, x.produto_id); if (tem > 0) tirar(inv.loja_id, x.produto_id, Math.min(-d, tem), ref); }
+        else { const ult = b.um('select validade from lotes where loja_id = ? and produto_id = ? order by validade desc limit 1', inv.loja_id, x.produto_id); por(inv.loja_id, x.produto_id, d, ult?.validade ?? null, ref); }
+        mov(inv.loja_id, x.produto_id, 'ajuste de contagem', d, x.custo_cent, `contou ${x.contado}, sistema ${x.sistema}`, ref, u);
+      }
+      b.faz('update inventarios set fechado_em = ?, fechado_por = ? where id = ?', t(), u, inv.id);
+      return inventario(inv.id);
+    });
+  }
+
+  /* ---------- quebras ---------- */
+  function quebras(dias = 30) {
+    const de = iso(somarDias(inicioDoDia(agora()), -dias + 1));
+    const linhas = b.todos(`select m.*, p.nome, l.nome loja from movimentos m join produtos p on p.id = m.produto_id join lojas l on l.id = m.loja_id
+      where m.tipo = 'quebra' and m.criado_em >= ? order by m.criado_em desc`, de);
+    const val = (x) => -x.qtd * x.custo_cent;
+    const somar = (k) => { const m = new Map(); for (const x of linhas) m.set(x[k], (m.get(x[k]) || 0) + val(x)); return [...m].map(([nome, valor_cent]) => ({ nome, valor_cent })).sort((a, z) => z.valor_cent - a.valor_cent); };
+    return { dias, total_cent: linhas.reduce((s, x) => s + val(x), 0), porMotivo: somar('motivo'), porLoja: somar('loja'), linhas: linhas.slice(0, 60).map((x) => ({ ...x, valor_cent: val(x) })) };
+  }
+
+  /* ---------- clientes ---------- */
+  function clientes({ busca, produto_id, sumidos, loja: lojaId } = {}) {
+    const a = agora(), d90 = iso(somarDias(a, -90));
+    let sql = `select c.*, l.nome loja, max(v.criado_em) ultima, count(v.id) pedidos, coalesce(sum(case when v.criado_em >= ? then v.total_cent end), 0) gasto90
+      from clientes c left join lojas l on l.id = c.loja_id left join vendas v on v.cliente_id = c.id and v.cancelada_em is null where 1 = 1`;
+    const p = [d90];
+    if (busca) { sql += ' and (c.nome like ? or c.fone like ? or c.bairro like ?)'; const q = `%${String(busca).slice(0, 40)}%`; p.push(q, q, q); }
+    if (lojaId) { sql += ' and c.loja_id = ?'; p.push(Number(lojaId)); }
+    if (produto_id) { sql += ' and c.id in (select v2.cliente_id from vendas v2 join venda_itens i on i.venda_id = v2.id where i.produto_id = ? and v2.criado_em >= ?)'; p.push(Number(produto_id), d90); }
+    sql += ' group by c.id';
+    let r = b.todos(sql, ...p).map((c) => ({ ...c, dias: c.ultima ? diasEntre(new Date(c.ultima.replace(' ', 'T')), a) : null }));
+    if (sumidos) r = r.filter((c) => c.dias != null && c.dias >= 30);
+    r.sort((x, z) => z.gasto90 - x.gasto90 || (x.dias ?? 999) - (z.dias ?? 999));
+    return { total: r.length, aceitam: r.filter((c) => c.aceita_promo).length, linhas: r.slice(0, 200) };
+  }
+
+  /* ---------- relatórios ---------- */
+  function periodo(tipo, ref = agora()) {
+    const d = inicioDoDia(ref);
+    if (tipo === 'dia') return { de: d, ate: somarDias(d, 1), antes: [somarDias(d, -7), somarDias(d, -6)], rotulo: 'mesmo dia da semana passada' };
+    if (tipo === 'semana') { const s = somarDias(d, -((d.getDay() + 6) % 7)); return { de: s, ate: somarDias(s, 7), antes: [somarDias(s, -7), s], rotulo: 'semana passada' }; }
+    if (tipo === 'ano') { const s = new Date(d.getFullYear(), 0, 1); return { de: s, ate: new Date(d.getFullYear() + 1, 0, 1), antes: [new Date(d.getFullYear() - 1, 0, 1), s], rotulo: 'ano passado' }; }
+    const s = new Date(d.getFullYear(), d.getMonth(), 1);
+    return { de: s, ate: new Date(d.getFullYear(), d.getMonth() + 1, 1), antes: [new Date(d.getFullYear(), d.getMonth() - 1, 1), s], rotulo: 'mês passado' };
+  }
+  function relatorio(tipo = 'mes', lojaId) {
+    if (!['dia', 'semana', 'mes', 'ano'].includes(tipo)) tipo = 'mes';
+    const P = periodo(tipo), ate = new Date(Math.min(P.ate, agora().getTime() + 1000)), f = lojaId ? ' and v.loja_id = ' + Number(lojaId) : '';
+    // o período anterior vai só até o mesmo ponto, para comparar igual com igual
+    const corte = new Date(P.antes[0].getTime() + (ate - P.de));
+    const atual = totais(iso(P.de), iso(ate), lojaId), antes = totais(iso(P.antes[0]), iso(corte), lojaId);
+    const q = (sql, ...p) => b.todos(sql, ...p);
+    const de = iso(P.de), a = iso(ate);
+    const canais = q(`select canal, count(*) pedidos, sum(total_cent) total, sum(custo_cent) custo from vendas v where cancelada_em is null and criado_em >= ? and criado_em < ?${f} group by canal`, de, a);
+    const porLoja = q(`select l.nome loja, count(v.id) pedidos, coalesce(sum(v.total_cent), 0) total, coalesce(sum(v.custo_cent), 0) custo from lojas l left join vendas v on v.loja_id = l.id and v.cancelada_em is null and v.criado_em >= ? and v.criado_em < ? where l.ativa = 1 ${lojaId ? 'and l.id = ' + Number(lojaId) : ''} group by l.id order by l.id`, de, a);
+    const top = q(`select p.nome, sum(i.qtd) qtd, sum(i.qtd * i.preco_cent) total, sum(i.qtd * (i.preco_cent - i.custo_cent)) margem from venda_itens i join vendas v on v.id = i.venda_id join produtos p on p.id = i.produto_id
+      where v.cancelada_em is null and v.criado_em >= ? and v.criado_em < ?${f} group by p.id order by total desc limit 10`, de, a);
+    const passo = tipo === 'dia' ? [11, 2] : tipo === 'ano' ? [0, 7] : [0, 10];
+    const serie = q(`select substr(criado_em, ${passo[0] + 1}, ${passo[1]}) k, sum(total_cent) v from vendas v where cancelada_em is null and criado_em >= ? and criado_em < ?${f} group by k order by k`, de, a);
+    const qb = q(`select coalesce(sum(-m.qtd * m.custo_cent), 0) v from movimentos m where m.tipo = 'quebra' and m.criado_em >= ? and m.criado_em < ? ${lojaId ? 'and m.loja_id = ' + Number(lojaId) : ''}`, de, a)[0].v;
+    const cx = q(`select coalesce(sum(informado_cent - sistema_cent), 0) v, count(*) n from caixas where dia >= ? and dia < ? ${lojaId ? 'and loja_id = ' + Number(lojaId) : ''}`, de.slice(0, 10), diaDe(P.ate))[0];
+    // série completa, com zero onde não vendeu
+    const rot = [], val = [], mapa = new Map(serie.map((s) => [s.k, s.v]));
+    if (tipo === 'dia') for (let h = 8; h <= 23; h++) { rot.push(`${p2(h)}h`); val.push(mapa.get(p2(h)) || 0); }
+    else if (tipo === 'ano') for (let m = 0; m < 12; m++) { const k = `${P.de.getFullYear()}-${p2(m + 1)}`; rot.push(['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][m]); val.push(new Date(P.de.getFullYear(), m, 1) > ate ? null : mapa.get(k) || 0); }
+    else for (let x = new Date(P.de); x < P.ate; x = somarDias(x, 1)) { const k = diaDe(x); rot.push(`${p2(x.getDate())}/${p2(x.getMonth() + 1)}`); val.push(x > ate ? null : mapa.get(k) || 0); }
+    return { tipo, de, ate: a, rotuloAntes: P.rotulo, atual, antes, canais, porLoja, top, quebras_cent: qb, caixa: cx, serie: { rotulos: rot, valores: val } };
+  }
+
+  /* ---------- faturamento e lucro por canal ---------- */
+  function financeiro(tipo = 'mes', lojaId) {
+    if (!['dia', 'semana', 'mes', 'ano'].includes(tipo)) tipo = 'mes';
+    const P = periodo(tipo), ate = new Date(Math.min(P.ate, agora().getTime() + 1000)), f = lojaId ? ' and loja_id = ' + Number(lojaId) : '';
+    const corte = new Date(P.antes[0].getTime() + (ate - P.de));
+    const soma = (de, a, extra = '') => b.todos(`select canal, loja_id, count(*) pedidos, coalesce(sum(total_cent), 0) total, coalesce(sum(custo_cent), 0) custo, coalesce(sum(taxa_cent), 0) taxa
+      from vendas where cancelada_em is null and criado_em >= ? and criado_em < ?${f}${extra} group by canal, loja_id`, iso(de), iso(a));
+    const agora_ = soma(P.de, ate), antes = soma(P.antes[0], corte);
+    const junta = (rows, chave) => { const m = new Map(); for (const r of rows) { const k = chave(r); const x = m.get(k) || { pedidos: 0, total: 0, custo: 0, taxa: 0 }; x.pedidos += r.pedidos; x.total += r.total; x.custo += r.custo; x.taxa += r.taxa; m.set(k, x); } for (const x of m.values()) x.lucro = x.total - x.custo - x.taxa; return m; };
+    const porCanal = junta(agora_, (r) => r.canal), porCanalAntes = junta(antes, (r) => r.canal), porLoja = junta(agora_, (r) => r.loja_id);
+    const tot = junta(agora_, () => 'tudo').get('tudo') || { pedidos: 0, total: 0, custo: 0, taxa: 0, lucro: 0 };
+    const totAntes = junta(antes, () => 'tudo').get('tudo') || { pedidos: 0, total: 0, custo: 0, taxa: 0, lucro: 0 };
+    // custos fixos do mês (aluguel, equipe, energia), na proporção dos dias do período que já passaram
+    const F = fixos(), dias = (ate - P.de) / 86400e3, diasMes = 30.4;
+    const fixoPeriodo = Math.round((lojaId ? (F[lojaId] || 0) : lojas().reduce((s, l) => s + (F[l.id] || 0), 0)) * 100 * dias / diasMes);
+    const serie = b.todos(`select substr(criado_em, 1, ${tipo === 'ano' ? 7 : tipo === 'dia' ? 13 : 10}) k, sum(total_cent - custo_cent - taxa_cent) lucro, sum(total_cent) total from vendas
+      where cancelada_em is null and criado_em >= ? and criado_em < ?${f} group by k order by k`, iso(P.de), iso(ate));
+    return { tipo, de: iso(P.de), ate: iso(ate), rotuloAntes: P.rotulo, taxas: taxas(), total: tot, antes: totAntes, fixo_cent: fixoPeriodo, temFixo: Object.values(F).some((v) => v > 0),
+      canais: Object.keys(CANAIS).map((k) => ({ canal: k, nome: CANAIS[k], ...(porCanal.get(k) || { pedidos: 0, total: 0, custo: 0, taxa: 0, lucro: 0 }), antes: porCanalAntes.get(k) || { pedidos: 0, total: 0, lucro: 0 } })),
+      lojas: lojas().filter((l) => !lojaId || l.id === Number(lojaId)).map((l) => ({ loja_id: l.id, nome: l.nome, ...(porLoja.get(l.id) || { pedidos: 0, total: 0, custo: 0, taxa: 0, lucro: 0 }), fixo_cent: Math.round((F[l.id] || 0) * 100 * dias / diasMes) })),
+      serie };
+  }
+  function ajustes() { return { taxas: taxas(), fixos: fixos(), regras: cfg() }; }
+  function gravarAjustes({ taxas: tx, fixos: fx, alvoDias }) {
+    if (tx) { const o = {}; for (const k of Object.keys(CANAIS)) { const v = Number(String(tx[k] ?? '').replace(',', '.')); if (!Number.isFinite(v) || v < 0 || v > 60) throw new Erro(`Taxa do ${CANAIS[k]} inválida.`); o[k] = v; } b.gravarConfig('taxas', o); }
+    if (fx) { const o = {}; for (const l of lojas()) { const v = centavos(fx[l.id] ?? 0) / 100; if (v < 0) throw new Erro('Custo fixo inválido.'); o[l.id] = v; } b.gravarConfig('fixos', o); }
+    if (alvoDias != null) { const v = inteiro(alvoDias, 'Dias de estoque inválidos.'); if (v < 1 || v > 60) throw new Erro('Dias de estoque: de 1 a 60.'); b.gravarConfig('regras', { ...b.config('regras', {}), alvoDias: v }); }
+    return ajustes();
+  }
+
+  /* ---------- CRM: grupos de clientes ---------- */
+  function crm(lojaId) {
+    const a = agora(), d90 = iso(somarDias(a, -90));
+    const rows = b.todos(`select c.*, l.nome loja, min(v.criado_em) primeira, max(v.criado_em) ultima, count(v.id) pedidos,
+      coalesce(sum(case when v.criado_em >= ? then v.total_cent end), 0) gasto90, coalesce(sum(case when v.criado_em >= ? then 1 end), 0) pedidos90, coalesce(sum(v.total_cent), 0) gasto
+      from clientes c left join lojas l on l.id = c.loja_id left join vendas v on v.cliente_id = c.id and v.cancelada_em is null ${lojaId ? 'where c.loja_id = ' + Number(lojaId) : ''} group by c.id`, d90, d90);
+    const seg = (c) => {
+      if (!c.ultima) return 'sem compra';
+      const dias = diasEntre(new Date(c.ultima.replace(' ', 'T')), a), desde = diasEntre(new Date(c.primeira.replace(' ', 'T')), a);
+      c.dias = dias;
+      if (desde <= 30) return 'novos';
+      if (dias >= 45) return 'sumidos';
+      if (dias >= 21 && c.pedidos90 >= 2) return 'risco';
+      if (c.pedidos90 >= 6 && dias < 21) return 'fieis';
+      return 'ocasionais';
+    };
+    for (const c of rows) c.grupo = seg(c);
+    const vips = [...rows].sort((x, z) => z.gasto90 - x.gasto90).slice(0, Math.max(1, Math.round(rows.length * 0.1)));
+    const corte = vips.at(-1)?.gasto90 || 0;
+    for (const c of rows) c.vip = c.gasto90 >= corte && c.gasto90 > 0;
+    const grupos = ['fieis', 'novos', 'risco', 'sumidos', 'ocasionais'].map((g) => { const r = rows.filter((c) => c.grupo === g); return { grupo: g, clientes: r.length, gasto90: r.reduce((s, c) => s + c.gasto90, 0) }; });
+    const fat90 = b.um(`select coalesce(sum(total_cent), 0) v from vendas where cancelada_em is null and criado_em >= ? ${lojaId ? 'and loja_id = ' + Number(lojaId) : ''}`, d90).v;
+    const ident90 = rows.reduce((s, c) => s + c.gasto90, 0);
+    const ativos = rows.filter((c) => c.dias != null && c.dias < 30);
+    const freq = rows.filter((c) => c.pedidos90 >= 2).map((c) => 90 / c.pedidos90);
+    return { total: rows.length, ativos: ativos.length, vip_corte: corte, grupos, parteDaBase: fat90 ? ident90 / fat90 : 0,
+      ticket: rows.reduce((s, c) => s + c.gasto90, 0) / Math.max(1, rows.reduce((s, c) => s + c.pedidos90, 0)),
+      intervalo: freq.length ? freq.reduce((s, x) => s + x, 0) / freq.length : null,
+      clientes: rows.sort((x, z) => z.gasto90 - x.gasto90).map((c) => ({ id: c.id, nome: c.nome, fone: c.fone, bairro: c.bairro, loja: c.loja, grupo: c.grupo, vip: c.vip, dias: c.dias ?? null, pedidos90: c.pedidos90, gasto90: c.gasto90, aceita_promo: c.aceita_promo })) };
+  }
+  function ficha(id) {
+    const c = b.um('select c.*, l.nome loja from clientes c left join lojas l on l.id = c.loja_id where c.id = ?', Number(id));
+    if (!c) throw new Erro('Cliente não encontrado.', 404);
+    const pedidos = b.todos('select v.id, v.criado_em, v.canal, v.total_cent, l.nome loja from vendas v join lojas l on l.id = v.loja_id where v.cliente_id = ? and v.cancelada_em is null order by v.criado_em desc limit 12', c.id);
+    const favoritos = b.todos(`select p.nome, sum(i.qtd) qtd, count(distinct v.id) vezes from venda_itens i join vendas v on v.id = i.venda_id join produtos p on p.id = i.produto_id
+      where v.cliente_id = ? and v.cancelada_em is null group by p.id order by vezes desc, qtd desc limit 5`, c.id);
+    const t = b.um('select count(*) n, coalesce(sum(total_cent), 0) v, min(criado_em) primeira from vendas where cliente_id = ? and cancelada_em is null', c.id);
+    return { ...c, pedidos, favoritos, total_cent: t.v, n: t.n, primeira: t.primeira };
+  }
+
+  /* ---------- mapa: onde estão os pedidos ---------- */
+  function mapa({ dias = 30, canal, loja: lojaId, medida = 'pedidos' } = {}) {
+    const d = Math.min(365, Math.max(1, Number(dias) || 30)), a = agora(), de = iso(somarDias(inicioDoDia(a), -d + 1)), deAntes = iso(somarDias(inicioDoDia(a), -2 * d + 1));
+    const filtro = `${canal && CANAIS[canal] ? ` and canal = '${canal}'` : ''}${lojaId ? ' and loja_id = ' + Number(lojaId) : ''}`;
+    const porB = (x, y) => new Map(b.todos(`select bairro, count(*) pedidos, sum(total_cent) total, count(distinct cliente_id) clientes from vendas where cancelada_em is null and bairro is not null and criado_em >= ? and criado_em < ?${filtro} group by bairro`, x, y).map((r) => [r.bairro, r]));
+    const agoraB = porB(de, iso(a)), antesB = porB(deAntes, de);
+    const bairros = BAIRROS.map((bb) => { const r = agoraB.get(bb.nome) || { pedidos: 0, total: 0, clientes: 0 }, s = antesB.get(bb.nome) || { pedidos: 0, total: 0 }; return { ...bb, pedidos: r.pedidos, total_cent: r.total || 0, clientes: r.clientes, ticket_cent: r.pedidos ? Math.round(r.total / r.pedidos) : 0, antes: medida === 'total' ? s.total || 0 : s.pedidos }; })
+      .sort((x, z) => (medida === 'total' ? z.total_cent - x.total_cent : z.pedidos - x.pedidos));
+    const pontos = b.todos(`select lat, lon, canal from vendas where cancelada_em is null and lat is not null and criado_em >= ?${filtro} order by id desc limit 2500`, de);
+    const semEndereco = b.um(`select count(*) n from vendas where cancelada_em is null and bairro is null and criado_em >= ?${filtro}`, de).n;
+    return { dias: d, medida, bairros, pontos, semEndereco, lojas: lojas().map((l) => ({ id: l.id, nome: l.nome, lat: l.lat, lon: l.lon })) };
+  }
+
+  return { financeiro, ajustes, gravarAjustes, crm, ficha, mapa, taxas, agora, t, hoje, cfg, lojas, produtos, loja, produto, saldo, vender, cancelarVenda, comprar, transferir, quebrar, promover, encerrarPromo, mudarPreco, mudarMinimo,
+    estoque, validade, margens, hojeResumo: hoje_, caixa, fecharCaixa, abrirInventario, inventario, contar, fecharInventario, quebras, clientes, relatorio, precoAgora, promoAtiva };
+}

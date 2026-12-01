@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex,nofollow">
+<title>Giro · gestão das lojas</title>
+<link rel="icon" href="marca.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/barlow-condensed-800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<p class="nota montando" id="montando">Montando a demonstração das 3 lojas...</p>
+<div class="app" id="app" hidden>
+  <aside class="sidebar" id="menu" aria-label="Menu">
+    <a class="marca" href="#/hoje"><img class="marca-giro" src="marca.svg" alt="" width="22" height="22"><span class="marca-giro">Giro</span><img class="logo-cliente" src="innova-logo.png" alt="Innova Beer" width="150" height="150"></a>
+    <p class="assinatura">Sistema Giro · 3 lojas</p>
+    <nav id="nav"></nav>
+    <div class="bottom"><p class="quem" id="quem"></p><div class="botoes-conta"><button type="button" class="btn ghost" id="minhaSenha">Minha senha</button><button type="button" class="btn ghost" id="sair">Sair</button></div></div>
+  </aside>
+  <div class="lado">
+    <header class="topo">
+      <button type="button" class="btn ghost menu-toggle" id="abrirMenu" aria-controls="menu" aria-expanded="false">Menu</button>
+      <div class="segmented" id="lojas" role="group" aria-label="Loja"></div>
+      <p class="relogio" id="relogio"></p>
+    </header>
+    <main class="folha" id="tela"><p class="nota">Carregando</p></main>
+  </div>
+</div>
+<main class="entrada" id="entrada" hidden>
+  <form id="formEntrada" class="cartao-entrada">
+    <p class="marca"><img class="marca-giro" src="marca.svg" alt="" width="26" height="26"><span class="marca-giro">Giro</span><img class="logo-cliente" src="innova-logo.png" alt="Innova Beer" width="132" height="132"></p>
+    <h1>Entrar</h1>
+    <p class="assinatura-entrada">Sistema Giro das lojas</p>
+    <p class="nota">Demonstração com dados de exemplo. Login warley, senha giro-demo.</p>
+    <div class="field"><label for="login">Login</label><input class="input" id="login" name="login" value="warley" autocomplete="username" required></div>
+    <div class="field"><label for="senha">Senha</label><input class="input" id="senha" name="senha" type="password" value="giro-demo" autocomplete="current-password" required></div>
+    <p class="erro" id="erroEntrada" role="alert"></p>
+    <button class="btn primary grande" type="submit">Entrar</button>
+  </form>
+</main>
+<dialog id="caixa" aria-labelledby="caixaTitulo"></dialog>
+<div id="aviso" class="aviso" role="status" aria-live="polite"></div>
+<div id="impressao" aria-hidden="true"></div>
+<script src="charts.js"></script>
+<script src="vendor/sql-wasm.js"></script>
+<script src="previa.js" type="module"></script>
+</body>
+</html>
