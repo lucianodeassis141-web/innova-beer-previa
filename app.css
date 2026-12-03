@@ -424,4 +424,17 @@ ul.pontos { list-style: disc; }
 .carrinho.devolver input { width: 48px; }
 #vb, #cb { width: min(100%, 460px); }
 
+/* 03/12: menu lateral maior (o Luciano achou pequeno) */
+:root { --sidebar-width: 272px; }
+.sidebar { padding: 20px 14px; }
+.sidebar .nav-item { height: 40px; font-size: 16px; padding: 0 12px; }
+.sidebar .grupo { font-size: 13px; margin: 22px 12px 8px; }
+[data-tema="innova"] .sidebar .grupo { font-size: 13px; }
+[data-tema="innova"] .sidebar .logo-cliente { width: 156px; height: 156px; margin: -18px auto -26px; }
+[data-tema="innova"] .sidebar .assinatura { font-size: 12px; }
+.sidebar .bottom, .sidebar .bottom * { font-size: 15px; }
+.nav-item .cont.on { min-width: 22px; height: 22px; font-size: 12px; }
+.faixa-como { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 24px; background: #fff4d6; border-bottom: 2px solid #d9a300; font-size: 15px; position: sticky; top: 0; z-index: 30; }
+.faixa-como[hidden] { display: none; }
+
 .montando { padding: 40px 24px; }

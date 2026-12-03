@@ -85,6 +85,7 @@ create table if not exists pedidos (
 );
 create index if not exists pedidos_st on pedidos(status, chegou_em);
 create table if not exists pedido_eventos (pedido_id integer not null references pedidos(id), evento text not null, usuario text not null, em text not null);
+create table if not exists ver_como (sessao_id text primary key, usuario_id integer not null references usuarios(id));
 create table if not exists sessoes (id text primary key, usuario_id integer not null references usuarios(id), criada_em text not null, vista_em text not null);
 `;
 const conv = (p) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : typeof v === 'bigint' ? Number(v) : v));

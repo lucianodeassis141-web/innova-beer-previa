@@ -37,6 +37,12 @@ $('#formEntrada').addEventListener('submit', async (e) => {
   catch (er) { $('#erroEntrada').textContent = er.message; }
 });
 $('#minhaSenha').addEventListener('click', () => minhaSenha());
+$('#verComo').addEventListener('click', async () => {
+  const L = await api('/api/ver-como');
+  dialogo(`<h2 id="caixaTitulo">Ver como</h2><p class="lead">Entra no Giro como um gestor de loja, para ver e testar exatamente o que ele vê. Para sair, é só clicar em "Voltar a ser o dono".</p>
+    <div class="escolha">${L.map((u, i) => `<label class="opcao"><input type="radio" name="usuario_id" value="${u.id}" ${i ? '' : 'checked'} required><span><b>${esc(u.nome)}</b><small>${esc(u.loja || '')} · login ${esc(u.login)}</small></span></label>`).join('') || '<div class="empty">Nenhum gestor cadastrado.</div>'}</div>`,
+    async (v) => { const r = await api('/api/ver-como', { usuario_id: Number(v.usuario_id) }); location.hash = '#/pedidos'; await iniciar(); avisar(`Agora você está vendo como ${r.nome}.`); });
+});
 $('#sair').addEventListener('click', async () => { await api('/api/sair', {}).catch(() => {}); location.hash = ''; mostrarEntrada(); });
 $('#abrirMenu').addEventListener('click', () => { const m = $('#menu'), on = !m.classList.contains('open'); m.classList.toggle('open', on); $('#abrirMenu').setAttribute('aria-expanded', on); });
 
@@ -53,6 +59,11 @@ function montarMenu() {
     return vis.length ? `<p class="grupo">${g}</p>` + vis.map(([id, nome]) => `<a class="nav-item" href="#/${id}" data-tela="${id}">${nome}${id === 'pedidos' ? '<span class="cont" id="contPedidos"></span>' : ''}</a>`).join('') : '';
   }).join('');
   $('#quem').textContent = EU.papel === 'dono' ? `${EU.nome} · dono` : `${EU.nome} · ${nomeLoja(EU.loja_id)}`;
+  $('#verComo').hidden = EU.papel !== 'dono' || !!EU.como;
+  let fx = $('#faixaComo'); if (!fx) { fx = document.createElement('div'); fx.id = 'faixaComo'; fx.className = 'faixa-como'; $('#app').prepend(fx); }
+  fx.hidden = !EU.como;
+  fx.innerHTML = EU.como ? `<span>Você (${esc(EU.como.nome)}) está vendo o Giro como <b>${esc(EU.nome)}</b>, do jeito que essa pessoa vê. O que fizer aqui fica gravado como "${esc(EU.login)}".</span><button type="button" class="btn" id="voltarDono">Voltar a ser o dono</button>` : '';
+  if (EU.como) $('#voltarDono').onclick = async () => { await api('/api/ver-como', {}); location.hash = '#/hoje'; LOJA = null; await iniciar(); avisar('De volta como dono.'); };
   const seg = $('#lojas');
   if (EU.papel === 'dono') {
     seg.hidden = false;
@@ -593,7 +604,7 @@ TELA.mapa = async (tela) => {
     <div class="grid"><section class="panel s8 painel-mapa"><svg class="mapa" id="mapa" viewBox="${vb.join(' ')}" role="img" aria-label="Mapa de Arcos com ${nomeMed} por bairro">${tiles.join('')}<g id="camadaPontos">${pontos}</g>${nomes}${lojas}</svg>
       <p class="leg-mapa">${canal ? '' : '<span><i class="lg-ponto ze"></i>Zé Delivery</span><span><i class="lg-ponto ifood"></i>iFood</span><span><i class="lg-ponto balcao"></i>Balcão (cliente com telefone)</span>'}<span><i class="lg-loja"></i>loja</span><span class="credito">Mapa © colaboradores do OpenStreetMap</span></p></section>
     <section class="panel s4"><header><div><h2>Bairros</h2><p>comparado com os ${M.dias} dias antes</p></div></header><div class="lista">${M.bairros.filter((b) => val(b) > 0).slice(0, 9).map((b) => { const v = b.antes ? val(b) / b.antes - 1 : null; return `<div class="item"><span>${esc(b.nome)}</span><span class="n num">${medida === 'total' ? brl0(b.total_cent) : nf.format(b.pedidos)}<small>${v == null ? 'novo' : `<span class="${v >= 0 ? 'up' : 'down'}">${sinal(Math.round(v * 100))}%</span>`}</small></span><span class="sub">${medida === 'total' ? nf.format(b.pedidos) + ' pedidos' : brl0(b.total_cent)} · ticket ${brl(b.ticket_cent)}</span></div>`; }).join('')}</div>
-      ${cresceu && cresceu.var > 0.05 ? `<p class="rodape"><span>O que mais cresceu: <b>${esc(cresceu.nome)}</b>, ${sinal(Math.round(cresceu.var * 100))}%.</span></p>` : ''}${M.semEndereco ? `<p class="rodape"><span>${nf.format(M.semEndereco)} vendas de balcão sem endereço não entram no mapa.</span></p>` : ''}</section></div>`;
+      ${cresceu && cresceu.var > 0.05 ? `<p class="rodape"><span>O que mais cresceu: <b>${esc(cresceu.nome)}</b>, ${sinal(Math.round(cresceu.var * 100))}%.</span></p>` : ''}${M.semEndereco ? `<p class="rodape"><span>${nf.format(M.semEndereco)} vendas sem endereço em Arcos (balcão sem telefone e as lojas de Lagoa da Prata e Formiga) não entram no mapa.</span></p>` : ''}</section></div>`;
   $$('[data-q]', tela).forEach((b) => { b.onclick = () => { const p = new URLSearchParams({ dias, canal, medida }); const [k, v] = b.dataset.q.split('='); p.set(k, v); location.hash = '#/mapa?' + p; }; });
   $('#verPontos').onchange = (e) => { $('#camadaPontos').style.display = e.target.checked ? '' : 'none'; };
 };
@@ -749,7 +760,7 @@ function acaoSaiu(p, D, depois) {
   const ents = D.entregadores.filter((e) => !e.loja_id || e.loja_id === p.loja_id);
   if (!ents.length) { api(`/api/pedidos/${p.id}/avancar`, { para: 'saiu' }).then(() => depois()).catch((e) => avisar(e.message, true)); return; }
   dialogo(`<h2 id="caixaTitulo">Quem vai levar o ${esc(p.ref)}?</h2><p class="lead">${esc(p.cliente_nome || 'Cliente')} · ${esc(p.endereco || p.bairro || '')}${p.troco_cent ? ` · levar <b>${brl(p.troco_cent - p.total_cent)}</b> de troco` : ''}</p>
-    <div class="escolha">${ents.map((e, i) => `<label class="opcao"><input type="radio" name="entregador" value="${e.id}" ${i === 0 && !e.narua ? 'checked' : ''} required><span><b>${esc(e.nome)}</b><small>${e.narua ? `na rua com ${e.narua} ${e.narua === 1 ? 'pedido' : 'pedidos'}` : 'na loja'}</small></span></label>`).join('')}</div>`,
+    <div class="escolha">${ents.map((e, i) => `<label class="opcao"><input type="radio" name="entregador" value="${e.id}" ${i === Math.max(0, ents.findIndex((x) => !x.narua)) ? 'checked' : ''} required><span><b>${esc(e.nome)}</b><small>${e.narua ? `na rua com ${e.narua} ${e.narua === 1 ? 'pedido' : 'pedidos'}` : 'na loja'}</small></span></label>`).join('')}</div>`,
   async (v) => { await api(`/api/pedidos/${p.id}/avancar`, { para: 'saiu', entregador: Number(v.entregador) }); depois(`Pedido ${p.ref} saiu para entrega.`); });
 }
 async function fichaPedido(p) {

@@ -28,7 +28,13 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     const s = b.um('select s.*, u.nome, u.login, u.papel, u.loja_id, u.ativo from sessoes s join usuarios u on u.id = s.usuario_id where s.id = ?', sha(c));
     if (!s || !s.ativo || Date.now() - new Date(s.vista_em.replace(' ', 'T')) > 14 * 3600e3) return null;
     b.faz('update sessoes set vista_em = ? where id = ?', G.t(), s.id);
-    return { id: s.usuario_id, nome: s.nome, login: s.login, papel: s.papel, loja_id: s.loja_id };
+    const eu = { id: s.usuario_id, nome: s.nome, login: s.login, papel: s.papel, loja_id: s.loja_id, sessao: s.id };
+    // "Ver como" (ideia da M7): o dono enxerga e mexe no sistema como um gestor de loja, até clicar em Voltar
+    if (s.papel === 'dono') {
+      const v = b.um('select u.id, u.nome, u.login, u.papel, u.loja_id from ver_como c join usuarios u on u.id = c.usuario_id where c.sessao_id = ? and u.ativo = 1', s.id);
+      if (v) return { ...v, login: `${eu.login} como ${v.login}`, sessao: s.id, como: { id: eu.id, nome: eu.nome, login: eu.login } };
+    }
+    return eu;
   }
   // equipe só enxerga e mexe na própria loja; o dono vê as 3
   const lojaDe = (u, pedida) => (u.papel === 'dono' ? (pedida ? Number(pedida) : null) : u.loja_id);
@@ -37,7 +43,7 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
   const R = [];
   const rota = (m, c, papel, fn) => R.push({ m, re: new RegExp('^' + c.replace(/:(\w+)/g, '(?<$1>\\d+)') + '$'), papel, fn });
 
-  rota('GET', '/api/eu', 'livre', ({ q }) => ({ eu: quem(q), nome, demo, tema: tema() }));
+  rota('GET', '/api/eu', 'livre', ({ q }) => { const e = quem(q); if (e) delete e.sessao; return { eu: e, nome, demo, tema: tema() }; });
   rota('POST', '/api/entrar', 'livre', async ({ q, r, d }) => {
     const l = String(d.login ?? '').trim().toLowerCase().slice(0, 40), ip = q.socket.remoteAddress || '';
     if (travado('l:' + l, 8) || travado('i:' + ip, 40)) throw new Erro('Muitas tentativas. Espere 15 minutos.', 429);
@@ -48,6 +54,15 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     b.faz('insert into sessoes values (?, ?, ?, ?)', sha(c), u.id, G.t(), G.t());
     r.setHeader('Set-Cookie', `giro=${c}; Path=/; HttpOnly; SameSite=Strict; Max-Age=50400`);
     return { ok: true };
+  });
+  rota('GET', '/api/ver-como', 'equipe', ({ u }) => { if (u.papel !== 'dono' && !u.como) throw new Erro('Só o dono.', 403);
+    return b.todos("select u.id, u.nome, u.login, l.nome loja from usuarios u left join lojas l on l.id = u.loja_id where u.ativo = 1 and u.papel = 'equipe' order by u.loja_id, u.nome"); });
+  rota('POST', '/api/ver-como', 'equipe', ({ d, u }) => {
+    if (u.papel !== 'dono' && !u.como) throw new Erro('Só o dono usa o Ver como.', 403);
+    if (!d.usuario_id) { b.faz('delete from ver_como where sessao_id = ?', u.sessao); return { ok: true, voltou: true }; }
+    const alvo = b.um("select id, nome from usuarios where id = ? and ativo = 1 and papel = 'equipe'", Number(d.usuario_id)); if (!alvo) throw new Erro('Pessoa não encontrada.', 404);
+    b.faz('insert into ver_como (sessao_id, usuario_id) values (?, ?) on conflict (sessao_id) do update set usuario_id = excluded.usuario_id', u.sessao, alvo.id);
+    return { ok: true, nome: alvo.nome };
   });
   rota('POST', '/api/sair', 'equipe', ({ q, r }) => { b.faz('delete from sessoes where id = ?', sha(biscoito(q))); r.setHeader('Set-Cookie', 'giro=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'); return { ok: true }; });
 
@@ -126,7 +141,8 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     const ls = G.lojas(), l = loja ? G.loja(loja) : sorte(ls);
     const c = CANAIS[canal] ? canal : (() => { const r = Math.random(); return r < 0.5 ? 'ze' : r < 0.8 ? 'ifood' : 'balcao'; })();
     const km = (x) => Math.hypot((x.lat - l.lat) * 111, (x.lon - l.lon) * 104);
-    const perto = [...BAIRROS].sort((x, z) => km(x) - km(z)).slice(0, 8), bb = sorte(perto);
+    // loja fora de Arcos (sem ponto no mapa): o pedido chega sem bairro de Arcos
+    const bb = l.lat == null ? null : sorte([...BAIRROS].sort((x, z) => km(x) - km(z)).slice(0, 8));
     const temVal = (p) => b.um('select coalesce(sum(qtd), 0) q from lotes where loja_id = ? and produto_id = ? and (validade is null or validade >= ?)', l.id, p.id, G.hoje()).q;
     const ps = G.produtos().filter((p) => ['Cerveja', 'Gelo e carvão', 'Refrigerante', 'Petisco', 'Energético', 'Água'].includes(p.categoria) && temVal(p) > 30);
     const n = 1 + Math.floor(Math.random() * 3), escolhidos = [];
@@ -140,7 +156,7 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     const nome = `${sorte(NOMES_SIM)} ${String.fromCharCode(65 + Math.floor(Math.random() * 20))}.`;
     const ref = c === 'ze' ? 'ZE-' + Date.now().toString().slice(-7) : c === 'ifood' ? 'IF-' + Date.now().toString().slice(-6) : null;
     return P.chegar({ canal: c, ref, loja: l.id, cliente: nome, fone: c === 'balcao' ? '3799' + String(1000000 + Math.floor(Math.random() * 8999999)).slice(0, 7) : null,
-      endereco: `${sorte(RUAS_SIM)}, ${10 + Math.floor(Math.random() * 990)}`, bairro: bb.nome, lat: bb.lat + (Math.random() - 0.5) * 0.004, lon: bb.lon + (Math.random() - 0.5) * 0.004,
+      endereco: `${sorte(RUAS_SIM)}, ${10 + Math.floor(Math.random() * 990)}`, bairro: bb?.nome ?? null, lat: bb ? bb.lat + (Math.random() - 0.5) * 0.004 : null, lon: bb ? bb.lon + (Math.random() - 0.5) * 0.004 : null,
       pagamento: pg, troco, obs: sorte(OBS_SIM), itens }, 'demonstração');
   }
   if (demo) setInterval(() => { if (!SIM.ligada || Date.now() < SIM.proxima) return; try { simular(); } catch {} SIM.proxima = Date.now() + (40 + Math.random() * 50) * 1000; }, 3000);
@@ -162,6 +178,7 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
   rota('POST', '/api/cadastros/entregador', 'dono', ({ d }) => C.salvarEntregador(d));
   rota('POST', '/api/cadastros/loja', 'dono', ({ d }) => C.salvarLoja(d));
   rota('POST', '/api/minha-senha', 'equipe', async ({ d, u }) => {
+    if (u.como) throw new Erro('No Ver como não dá para trocar a senha de outra pessoa. Volte para o dono.', 403);
     const x = b.um('select senha from usuarios where id = ?', u.id);
     if (!(await senhaConfere(d.atual, x.senha))) throw new Erro('A senha atual não confere.', 400);
     C.trocarSenha(u.id, d.nova);

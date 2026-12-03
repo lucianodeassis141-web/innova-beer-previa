@@ -51,8 +51,10 @@ const PRODUTOS = [
   ['BT80', 'Batata Ruffles 76 g', 'Petisco', 'un', 20, 10.99, 7.10, 3, 120],
   ['CP300', 'Copo descartável 300 ml (50 un)', 'Descartável', 'pct', 20, 6.99, 3.80, 2, 0],
 ];
-// lojas: a Innova Beer é a loja de verdade do Warley (Av. José de Souza Borges Jr, 359, ponto do Google Maps); Norte e Sul são de exemplo
-const LOJAS = [['Innova Beer', 'Arcos', -20.29480, -45.53078], ['Loja Norte', 'Arcos', -20.2668, -45.5487], ['Loja Sul', 'Arcos', -20.2958, -45.5428]];
+// lojas: a Innova Beer é a loja de verdade do Warley (Av. José de Souza Borges Jr, 359, ponto do Google Maps); as outras ficam em Lagoa da Prata e Formiga (03/12, o Luciano).
+// Sem ponto no mapa: o mapa é de Arcos, e as entregas delas ficam sem bairro de Arcos.
+const LOJAS = [['Innova Beer', 'Arcos', -20.29480, -45.53078], ['Lagoa da Prata', 'Lagoa da Prata', null, null], ['Formiga', 'Formiga', null, null]];
+const GERENTES = ['gestor.innova', 'gestor.lagoa', 'gestor.formiga'];
 const km = (a, b) => Math.hypot((a.lat - b.lat) * 111, (a.lon - b.lon) * 104);
 // tamanho de cada bairro na demonstração (mais gente, mais pedido)
 const PESO_BAIRRO = { Centro: 9, Floresta: 7, 'Esperança': 6, 'Esperança 2': 4, 'São Judas': 6, Lourdes: 5, 'Santo Antônio': 6, Castelo: 4, Cruzeiro: 5, 'São José': 5, Mangabeiras: 4, 'Jardim Bela Vista': 4, Buritis: 3, Olaria: 3, 'Novo Olaria': 3, 'Vila Boa Vista': 3, Sion: 3, 'Sol Nascente': 2, 'Vila Calcita': 2, 'Nossa Senhora Aparecida': 2, 'Jardim Canadá': 2, 'Novo Eldorado': 2, Eldorado: 2, 'Grajaú': 3, Gameleira: 2, 'Nova Morada II': 1 };
@@ -85,7 +87,7 @@ export function semear(b, agora = new Date()) {
   const clientes = [];
   b.tx(() => { for (let i = 0; i < 260; i++) {
     const nome = `${NOMES[entre(0, NOMES.length - 1)]} ${SOBRENOMES[entre(0, SOBRENOMES.length - 1)]}`, f = `379${entre(8, 9)}${String(entre(0, 9999999)).padStart(7, '0')}`;
-    const lj = lojas[entre(0, 2)], bb = bairroPerto(lj), [la, lo] = espalhar(bb);
+    const lj = lojas[entre(0, 2)], bb = lj.lat != null ? bairroPerto(lj) : { nome: '' }, [la, lo] = lj.lat != null ? espalhar(bb) : [null, null];
     // cada cliente começa num dia e uma parte para de comprar (é daí que saem os novos, os em risco e os sumidos)
     const comeca = rnd() < 0.12 ? entre(96, 118) : entre(0, 80), para = rnd() < 0.22 ? entre(comeca + 15, 112) : 999;
     try { const id = Number(b.faz('insert into clientes (nome, fone, bairro, loja_id, aceita_promo, lat, lon, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?)', nome, f, bb.nome, lj.id, rnd() < 0.82 ? 1 : 0, la, lo, iso(somarDias(ini, comeca))).lastInsertRowid); clientes.push({ id, fiel: rnd() < 0.3, loja: lj.id, bairro: bb.nome, lat: la, lon: lo, comeca, para }); } catch {}
@@ -118,13 +120,14 @@ export function semear(b, agora = new Date()) {
           }
           // entrega do app: bairro perto da loja; balcão: o bairro do cliente, se ele deu o telefone
           let ond = null;
-          if (canal !== 'balcao') { const bb = bairroPerto(l), [la, lo] = espalhar(bb); ond = [bb.nome, la, lo]; }
+          if (l.lat == null) ond = null;
+          else if (canal !== 'balcao') { const bb = bairroPerto(l), [la, lo] = espalhar(bb); ond = [bb.nome, la, lo]; }
           else if (cli) ond = [cli.bairro, cli.lat + (rnd() - 0.5) * 0.0006, cli.lon + (rnd() - 0.5) * 0.0006];
           if (futuro) continue;
           let tot = 0, cus = 0; const linhas = [];
           for (const [pid, q] of itens) { const p = prods.find((x) => x.id === pid); tot += p.preco_cent * q; cus += p.custo_cent * q; linhas.push([pid, q, p.preco_cent, p.custo_cent]); const kk = `${l.id}:${pid}:${diaDe(d) >= diaDe(somarDias(agora, -28)) ? 1 : 0}`; vendidos.set(kk, (vendidos.get(kk) || 0) + q); }
           const ref = canal === 'ze' ? String(refZe++) : canal === 'ifood' ? String(refIf++) : null;
-          const vid = Number(insV.run(l.id, canal, ref, cli?.id ?? null, tot, cus, Math.round(tot * TAXAS_PADRAO[canal] / 100), ond?.[0] ?? null, ond?.[1] ?? null, ond?.[2] ?? null, canal === 'balcao' ? 'tela' : 'integracao', ['gerente.centro', 'gerente.norte', 'gerente.sul'][li], iso(quando)).lastInsertRowid);
+          const vid = Number(insV.run(l.id, canal, ref, cli?.id ?? null, tot, cus, Math.round(tot * TAXAS_PADRAO[canal] / 100), ond?.[0] ?? null, ond?.[1] ?? null, ond?.[2] ?? null, canal === 'balcao' ? 'tela' : 'integracao', GERENTES[li], iso(quando)).lastInsertRowid);
           for (const x of linhas) insI.run(vid, ...x);
         }
       });
@@ -169,7 +172,7 @@ export function semear(b, agora = new Date()) {
       const dia = diaDe(d), ate = iso(somarDias(d, 1));
       for (const l of lojas) for (const c of ['balcao', 'ze', 'ifood']) {
         const s = b.um('select coalesce(sum(total_cent), 0) v from vendas where loja_id = ? and canal = ? and cancelada_em is null and criado_em >= ? and criado_em < ?', l.id, c, dia + ' 00:00:00', ate).v;
-        if (dia === ontem && l.id === 2) continue; // a Loja Norte ainda não fechou o caixa de ontem
+        if (dia === ontem && l.id === 2) continue; // a loja de Lagoa da Prata ainda não fechou o caixa de ontem
         let dif = 0, obs = null;
         if (c === 'balcao' && rnd() < 0.18) { dif = -entre(2, 60) * 100 - entre(0, 99); obs = 'Faltou no dinheiro, conferir troco'; }
         if (c === 'ze' && rnd() < 0.06) { dif = -entre(20, 90) * 100; obs = 'Pedido cancelado no app depois de lançado'; }
@@ -185,7 +188,7 @@ export function semear(b, agora = new Date()) {
   // custos fixos por mês de exemplo (aluguel, equipe, energia), para a tela de lucro
   b.gravarConfig('fixos', { 1: 16000, 2: 12500, 3: 11000 });
   b.faz("insert into usuarios (nome, login, senha, papel, loja_id) values ('Warley', 'warley', ?, 'dono', null)", guardarSenha('giro-demo'));
-  lojas.forEach((l, i) => b.faz("insert into usuarios (nome, login, senha, papel, loja_id) values (?, ?, ?, 'equipe', ?)", `Gerente ${l.nome.replace('Loja ', '')}`, ['gerente.centro', 'gerente.norte', 'gerente.sul'][i], guardarSenha('giro-demo'), l.id));
+  lojas.forEach((l, i) => b.faz("insert into usuarios (nome, login, senha, papel, loja_id) values (?, ?, ?, 'equipe', ?)", `Gestor ${l.nome}`, GERENTES[i], guardarSenha('giro-demo'), l.id));
   semearPedidos(b, agora, lojas);
   b.gravarConfig('tema', 'innova'); // a demo abre nas cores da Innova Beer (preto, branco e o vermelho do logo)
 }
@@ -215,18 +218,18 @@ function semearPedidos(b, agora, lojas) {
   const A = (n) => iso(new Date(Date.now() - n * 60e3));
   const casos = [
     { canal: 'ifood', loja: 1, cliente: 'Renata M.', bairro: 'Centro', endereco: 'Rua Bahia, 214', pagamento: 'online', obs: 'Bem gelada, por favor', itens: [['SK350', 12], ['GL5', 1], ['BT80', 2]], chegou: 3 },
-    { canal: 'ze', loja: 2, cliente: 'Diego F.', bairro: 'Floresta', endereco: 'Rua Paraná, 88', pagamento: 'dinheiro', troco: 150, itens: [['BR350', 12], ['CC2L', 1], ['GL2', 1]], chegou: 2 },
+    { canal: 'ze', loja: 2, cliente: 'Diego F.', bairro: null, endereco: 'Rua Paraná, 88', pagamento: 'dinheiro', troco: 150, itens: [['BR350', 12], ['CC2L', 1], ['GL2', 1]], chegou: 2 },
     { canal: 'ze', loja: 1, cliente: 'Thiago R.', bairro: 'São Judas', endereco: 'Rua Goiás, 530', pagamento: 'online', itens: [['SP350', 12], ['AM3', 2]], chegou: 9, aceito: 7 },
-    { canal: 'balcao', loja: 3, cliente: 'Dona Cida', fone: '37998123456', bairro: 'São José', endereco: 'Rua Sergipe, 41, casa de muro verde', pagamento: 'pix', itens: [['GU2L', 2], ['AG500', 6]], chegou: 6, aceito: 5 },
-    { canal: 'ifood', loja: 3, cliente: 'Larissa C.', bairro: 'Lourdes', endereco: 'Rua Amazonas, 12, ap 201', pagamento: 'online', itens: [['ST330', 6], ['GL5', 1]], chegou: 16, aceito: 15, pronto: 6 },
+    { canal: 'balcao', loja: 3, cliente: 'Dona Cida', fone: '37998123456', bairro: null, endereco: 'Rua Sergipe, 41, casa de muro verde', pagamento: 'pix', itens: [['GU2L', 2], ['AG500', 6]], chegou: 6, aceito: 5 },
+    { canal: 'ifood', loja: 3, cliente: 'Larissa C.', bairro: null, endereco: 'Rua Amazonas, 12, ap 201', pagamento: 'online', itens: [['ST330', 6], ['GL5', 1]], chegou: 16, aceito: 15, pronto: 6 },
     { canal: 'ze', loja: 1, cliente: 'Wesley A.', bairro: 'Esperança', endereco: 'Rua Pernambuco, 905', pagamento: 'dinheiro', troco: 100, itens: [['BR1L', 6], ['CV3', 1]], chegou: 27, aceito: 26, pronto: 17, saiu: 12, ent: [0, 0] },
-    { canal: 'ifood', loja: 2, cliente: 'Camila S.', bairro: 'Mangabeiras', endereco: 'Rua Espírito Santo, 77', pagamento: 'online', itens: [['CR330', 6], ['RB250', 2]], chegou: 18, aceito: 17, pronto: 9, saiu: 6, ent: [1, 1] },
+    { canal: 'ifood', loja: 2, cliente: 'Camila S.', bairro: null, endereco: 'Rua Espírito Santo, 77', pagamento: 'online', itens: [['CR330', 6], ['RB250', 2]], chegou: 18, aceito: 17, pronto: 9, saiu: 6, ent: [1, 1] },
   ];
   for (const c of casos) {
     const ii = itens(c.loja, c.itens); if (!ii.length) continue;
     const r = P.chegar({ ...c, itens: ii, ref: c.canal === 'ze' ? 'ZE-' + entre(1000000, 9999999) : c.canal === 'ifood' ? 'IF-' + entre(100000, 999999) : null }, 'demonstração');
     const prazo = { ze: 11, ifood: 8 }[c.canal];
-    const v = c.aceito ? P.aceitar(r.id, ['gerente.centro', 'gerente.norte', 'gerente.sul'][c.loja - 1]) : null;
+    const v = c.aceito ? P.aceitar(r.id, GERENTES[c.loja - 1]) : null;
     b.faz('update pedidos set chegou_em = ?, prazo_aceite = ? where id = ?', A(c.chegou), prazo ? A(c.chegou - prazo) : null, r.id);
     if (!v) continue;
     b.faz('update pedidos set aceito_em = ? where id = ?', A(c.aceito), r.id); b.faz('update vendas set criado_em = ? where id = ?', A(c.aceito), v.venda_id);
@@ -239,6 +242,7 @@ function semearPedidos(b, agora, lojas) {
     b.faz(`insert into pedidos (canal, ref, loja_id, status, cliente_nome, endereco, bairro, pagamento, itens, total_cent, motivo, chegou_em, prazo_aceite, fechado_em, por)
       values ('ifood', ?, 3, 'cancelado', 'Paulo H.', 'Rua Bahia, 300', 'Cruzeiro', 'online', ?, 8970, 'Não foi aceito a tempo', ?, ?, ?, 'sistema')`, 'IF-' + entre(100000, 999999), JSON.stringify([{ produto_id: 2, qtd: 12, preco_cent: 399 }, { produto_id: 31, qtd: 1, preco_cent: 1490 }]), cedo, mais(cedo, 8), mais(cedo, 8));
     b.faz(`insert into pedidos (canal, ref, loja_id, status, cliente_nome, endereco, bairro, pagamento, itens, total_cent, motivo, chegou_em, fechado_em, por)
-      values ('ze', ?, 2, 'recusado', 'Mariana T.', 'Rua Goiás, 61', 'Floresta', 'online', ?, 33980, 'Item em falta', ?, ?, 'gerente.norte')`, 'ZE-' + entre(1000000, 9999999), JSON.stringify([{ produto_id: 28, qtd: 2, preco_cent: 16990 }]), mais(cedo, 40), mais(cedo, 42));
+      values ('ze', ?, 2, 'recusado', 'Mariana T.', 'Rua Goiás, 61', null, 'online', ?, 33980, 'Item em falta', ?, ?, 'gestor.lagoa')`, 'ZE-' + entre(1000000, 9999999), JSON.stringify([{ produto_id: 28, qtd: 2, preco_cent: 16990 }]), mais(cedo, 40), mais(cedo, 42));
   }
 }
+
