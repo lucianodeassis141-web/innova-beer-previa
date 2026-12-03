@@ -3,6 +3,9 @@ import { criarGiro, Erro, CANAIS, MOTIVOS_QUEBRA, diaDe, somarDias } from './gir
 import { criarPedidos, NOME_CANAL_PEDIDO } from './pedidos.js';
 import { criarCadastros } from './cadastros.js';
 import { BAIRROS } from './bairros.js';
+import { criarAtendimento, zapDemo } from './atendimento.js';
+// na prévia o WhatsApp é sempre o de mentira (zapDemo): o de verdade só existe no servidor
+const criarZap = () => { throw new Error('Só no servidor.'); }, DADOS = '';
 export const TEMAS = ['petroleo', 'garrafa', 'noite', 'cobre', 'grafite', 'innova'];
 // na prévia a senha é a da demonstração, aberta na tela: sem hash
 const aleatorio = (n) => { const a = new Uint8Array(n); globalThis.crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -16,6 +19,8 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
   const G = criarGiro(b, agora);
   const P = criarPedidos(b, G);
   const C = criarCadastros(b, G, guardarSenha);
+  const A = criarAtendimento(b, G);
+  const Z = demo ? zapDemo(A, b, G) : criarZap(A, { dados: DADOS });
   const tema = () => { const x = b.config('tema', 'petroleo'); return TEMAS.includes(x) ? x : 'petroleo'; };
 
   /* ---------- acesso ---------- */
@@ -123,10 +128,15 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
   /* ---------- pedidos de entrega ---------- */
   const pedidoDaLoja = (id, u) => { const x = b.um('select loja_id from pedidos where id = ?', id); if (!x) throw new Erro('Pedido não encontrado.', 404); if (u.papel !== 'dono' && x.loja_id !== u.loja_id) throw new Erro('Pedido de outra loja.', 403); };
   rota('GET', '/api/pedidos', 'equipe', ({ s, u }) => ({ ...P.listar(lojaDe(u, s.get('loja'))), demo, chegadaAuto: demo && SIM.ligada }));
-  rota('GET', '/api/pedidos/contar', 'equipe', ({ s, u }) => ({ n: P.contar(lojaDe(u, s.get('loja'))) }));
+  rota('GET', '/api/pedidos/contar', 'equipe', ({ s, u }) => { const l = lojaDe(u, s.get('loja')); return { n: P.contar(l), wa: A.contar({ loja: l, equipe: u.papel !== 'dono' }) }; });
   rota('GET', '/api/pedidos/:id', 'equipe', ({ p, u }) => { pedidoDaLoja(p.id, u); return P.ficha(p.id); });
   // pedido que a loja recebe por telefone ou WhatsApp e entrega com o motoboy dela
-  rota('POST', '/api/pedidos', 'equipe', ({ d, u }) => P.chegar({ ...d, canal: 'balcao', ref: null, loja: lojaDe(u, d.loja) || d.loja }, u.login));
+  rota('POST', '/api/pedidos', 'equipe', ({ d, u }) => {
+    if (d.conversa) conversaDaLoja(Number(d.conversa), u);
+    const r = P.chegar({ ...d, canal: 'balcao', ref: null, loja: lojaDe(u, d.loja) || d.loja }, u.login);
+    if (d.conversa) A.anotar(Number(d.conversa), `Pedido ${r.ref} lançado por ${u.nome}: ${(r.total_cent / 100).toFixed(2).replace('.', ',')} reais`);
+    return r;
+  });
   rota('POST', '/api/pedidos/:id/aceitar', 'equipe', ({ p, u }) => { pedidoDaLoja(p.id, u); return P.aceitar(p.id, u.login); });
   rota('POST', '/api/pedidos/:id/avancar', 'equipe', ({ p, d, u }) => { pedidoDaLoja(p.id, u); return P.avancar(p.id, d, u.login); });
   rota('POST', '/api/pedidos/:id/recusar', 'equipe', ({ p, d, u }) => { pedidoDaLoja(p.id, u); return P.recusar(p.id, d, u.login); });
@@ -168,6 +178,52 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     if (!demo) throw new Erro('Só na demonstração.', 403);
     SIM.ligada = !!d.ligada; SIM.proxima = Date.now() + 15e3;
     return { ligada: SIM.ligada };
+  });
+
+  /* ---------- atendimento pelo WhatsApp ---------- */
+  // equipe vê as conversas do número da loja dela e as que ainda não têm loja
+  // respondeu: o que o cliente mandou fica lido, aqui e no WhatsApp dele
+  const lerAntes = async (c) => { const x = A.lida(c.id); await Z.marcarLida(x.conversa, x.lista); };
+  const conversaDaLoja = (id, u) => { const c = A.conversa(id); if (u.papel !== 'dono' && c.loja_id && c.loja_id !== u.loja_id) throw new Erro('Conversa de outra loja.', 403); return c; };
+  rota('GET', '/api/atendimento', 'equipe', ({ s, u }) => ({ ...A.listar({ loja: lojaDe(u, s.get('loja')), equipe: u.papel !== 'dono', busca: s.get('busca'), filtro: s.get('filtro') }), demo }));
+  rota('GET', '/api/atendimento/:id', 'equipe', ({ p, u }) => { conversaDaLoja(p.id, u); return A.abrir(p.id); });
+  rota('POST', '/api/atendimento/:id/lida', 'equipe', async ({ p, u }) => { conversaDaLoja(p.id, u); const x = A.lida(p.id); await Z.marcarLida(x.conversa, x.lista); return { ok: true }; });
+  rota('POST', '/api/atendimento/:id/enviar', 'equipe', async ({ p, d, u }) => {
+    const c = conversaDaLoja(p.id, u), txt = String(d.texto || '').trim().slice(0, 4000);
+    if (!txt) throw new Erro('Escreva a mensagem.');
+    await lerAntes(c);
+    const e = await Z.enviarTexto(c, txt);
+    return { ok: true, msg: A.nossa(c.id, { wa: e.wa, tipo: 'texto', txt }, u.nome) };
+  });
+  // foto, vídeo, documento ou áudio gravado na tela: vem em base64 (até uns 25 MB)
+  rota('POST', '/api/atendimento/:id/arquivo', 'equipe', async ({ p, d, u }) => {
+    const c = conversaDaLoja(p.id, u), tipo = String(d.tipo || ''), mime = String(d.mime || '').split(';')[0].trim().toLowerCase(), b64 = String(d.b64 || '').replace(/^data:[^,]+,/, '');
+    if (!['foto', 'video', 'audio', 'doc'].includes(tipo)) throw new Erro('Tipo de arquivo desconhecido.');
+    if (!b64) throw new Erro('Arquivo vazio.');
+    if (tipo === 'foto' && !mime.startsWith('image/')) throw new Erro('Isso não é uma foto.');
+    const nome = String(d.nome || '').replace(/[\\/:*?"<>|]/g, '').slice(0, 120), legenda = String(d.legenda || '').slice(0, 1000);
+    await lerAntes(c);
+    const e = await Z.enviarArquivo(c, { tipo, mime, b64, nome, legenda });
+    return { ok: true, msg: A.nossa(c.id, { wa: e.wa, tipo, txt: tipo === 'audio' ? null : legenda, midia: e.midia, nome_arq: tipo === 'doc' ? nome || 'arquivo' : null }, u.nome) };
+  });
+  rota('POST', '/api/atendimento/msg/:id/editar', 'equipe', async ({ p, d, u }) => {
+    const txt = String(d.texto || '').trim().slice(0, 4000); if (!txt) throw new Erro('Escreva o texto.');
+    const { m, c } = A.msgNossa(p.id, 'editar'); conversaDaLoja(c.id, u);
+    await Z.editar(c, m, txt); return { ok: true, msg: A.editada(m.id, txt) };
+  });
+  rota('POST', '/api/atendimento/msg/:id/apagar', 'equipe', async ({ p, u }) => {
+    const { m, c } = A.msgNossa(p.id, 'apagar'); conversaDaLoja(c.id, u);
+    await Z.apagar(c, m); return { ok: true, msg: A.apagada(m.id, u.nome) };
+  });
+  rota('POST', '/api/atendimento/:id/resolver', 'equipe', ({ p, d, u }) => { conversaDaLoja(p.id, u); return A.resolver(p.id, u.nome, !!d.reabrir); });
+  rota('POST', '/api/atendimento/:id/nome', 'equipe', ({ p, d, u }) => { conversaDaLoja(p.id, u); return A.renomear(p.id, d.nome); });
+  rota('POST', '/api/atendimento/:id/loja', 'dono', ({ p, d }) => A.mudarLoja(p.id, d.loja));
+  rota('GET', '/api/whatsapp/estado', 'equipe', async () => ({ numeros: await Z.estado(), demo, configurado: demo || !!Z.cfg?.() }));
+  rota('POST', '/api/whatsapp/conectar', 'dono', ({ d }) => Z.conectar(String(d.instancia || '')));
+  rota('POST', '/api/whatsapp/desconectar', 'dono', ({ d }) => Z.desconectar(String(d.instancia || '')));
+  rota('POST', '/api/whatsapp/simular', 'equipe', ({ d, u }) => {
+    if (!demo) throw new Erro('Só na demonstração.', 403);
+    return Z.chegar({ loja: lojaDe(u, d.loja) || d.loja || null, conversa: d.conversa ? conversaDaLoja(Number(d.conversa), u).id : null });
   });
 
   /* ---------- cadastros ---------- */

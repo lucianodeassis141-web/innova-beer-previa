@@ -85,7 +85,21 @@ create table if not exists pedidos (
 );
 create index if not exists pedidos_st on pedidos(status, chegou_em);
 create table if not exists pedido_eventos (pedido_id integer not null references pedidos(id), evento text not null, usuario text not null, em text not null);
-create table if not exists ver_como (sessao_id text primary key, usuario_id integer not null references usuarios(id));
+create table if not exists conversas (
+  id integer primary key, instancia text not null, jid text not null, fone text, nome text not null, nome_auto integer not null default 1,
+  loja_id integer references lojas(id), cliente_id integer references clientes(id), foto text,
+  status text not null default 'aberta' check (status in ('aberta','resolvida')), atendente text,
+  ultima_em text not null, ultima_txt text, nao_lidas integer not null default 0, criada_em text not null, unique (instancia, jid)
+);
+create index if not exists conversas_ult on conversas(ultima_em);
+create table if not exists mensagens (
+  id integer primary key, conversa_id integer not null references conversas(id), wa text, de text not null check (de in ('cli','nos','sis')),
+  tipo text not null default 'texto' check (tipo in ('texto','foto','figurinha','video','audio','doc','local')), txt text, midia text, nome_arq text,
+  transcricao text, por text, em text not null, editada integer not null default 0, txt_antes text, apagada_por text, apagada_em text
+);
+create unique index if not exists mensagens_wa on mensagens(wa) where wa is not null;
+create index if not exists mensagens_conv on mensagens(conversa_id, id);
+create table if not exists ver_como(sessao_id text primary key, usuario_id integer not null references usuarios(id));
 create table if not exists sessoes (id text primary key, usuario_id integer not null references usuarios(id), criada_em text not null, vista_em text not null);
 `;
 const conv = (p) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : typeof v === 'bigint' ? Number(v) : v));

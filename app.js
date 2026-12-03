@@ -47,7 +47,7 @@ $('#sair').addEventListener('click', async () => { await api('/api/sair', {}).ca
 $('#abrirMenu').addEventListener('click', () => { const m = $('#menu'), on = !m.classList.contains('open'); m.classList.toggle('open', on); $('#abrirMenu').setAttribute('aria-expanded', on); });
 
 const TELAS = [
-  ['Dia a dia', [['hoje', 'Hoje', 'dono'], ['pedidos', 'Pedidos'], ['vender', 'Vender'], ['vendas', 'Vendas e devoluções'], ['caixa', 'Caixa']]],
+  ['Dia a dia', [['hoje', 'Hoje', 'dono'], ['pedidos', 'Pedidos'], ['atendimento', 'Atendimento'], ['vender', 'Vender'], ['vendas', 'Vendas e devoluções'], ['caixa', 'Caixa']]],
   ['Dinheiro', [['lucro', 'Faturamento e lucro', 'dono'], ['relatorios', 'Relatórios', 'dono'], ['precos', 'Preços e margem', 'dono']]],
   ['Estoque', [['estoque', 'Estoque e compras'], ['validade', 'Validade'], ['inventario', 'Inventário'], ['quebras', 'Quebras']]],
   ['Clientes', [['clientes', 'Clientes', 'dono'], ['mapa', 'Mapa de Arcos', 'dono']]],
@@ -56,7 +56,7 @@ const TELAS = [
 function montarMenu() {
   $('#nav').innerHTML = TELAS.map(([g, itens]) => {
     const vis = itens.filter((i) => !i[2] || EU.papel === 'dono');
-    return vis.length ? `<p class="grupo">${g}</p>` + vis.map(([id, nome]) => `<a class="nav-item" href="#/${id}" data-tela="${id}">${nome}${id === 'pedidos' ? '<span class="cont" id="contPedidos"></span>' : ''}</a>`).join('') : '';
+    return vis.length ? `<p class="grupo">${g}</p>` + vis.map(([id, nome]) => `<a class="nav-item" href="#/${id}" data-tela="${id}">${nome}${id === 'pedidos' ? '<span class="cont" id="contPedidos"></span>' : id === 'atendimento' ? '<span class="cont" id="contZap"></span>' : ''}</a>`).join('') : '';
   }).join('');
   $('#quem').textContent = EU.papel === 'dono' ? `${EU.nome} · dono` : `${EU.nome} · ${nomeLoja(EU.loja_id)}`;
   $('#verComo').hidden = EU.papel !== 'dono' || !!EU.como;
@@ -74,7 +74,7 @@ $('#lojas').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-loja]'); if (!b) return;
   LOJA = b.dataset.loja ? Number(b.dataset.loja) : null;
   $$('#lojas button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-  VIGIA.n = null; vigiarPedidos();
+  VIGIA.n = VIGIA.wa = null; vigiarPedidos();
   abrirTela();
 });
 const hojeLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -87,7 +87,7 @@ async function iniciar() {
   EU = r.eu; BASE = await api('/api/base');
   $('#entrada').hidden = true; $('#app').hidden = false;
   montarMenu(); relogio(); clearInterval(iniciar.r); iniciar.r = setInterval(relogio, 30e3);
-  VIGIA.n = null; vigiarPedidos(); clearInterval(VIGIA.t); VIGIA.t = setInterval(vigiarPedidos, 8000);
+  VIGIA.n = VIGIA.wa = null; vigiarPedidos(); clearInterval(VIGIA.t); VIGIA.t = setInterval(vigiarPedidos, 8000);
   if (!location.hash) location.hash = EU.papel === 'dono' ? '#/hoje' : '#/pedidos';
   abrirTela();
 }
@@ -661,8 +661,11 @@ const VIGIA = { n: null, t: null };
 async function vigiarPedidos() {
   if (!EU || $("#app").hidden) return;
   try {
-    const { n } = await api(comLoja('/api/pedidos/contar'));
+    const { n, wa } = await api(comLoja('/api/pedidos/contar'));
     const el = $('#contPedidos'); if (el) { el.textContent = n || ''; el.classList.toggle('on', n > 0); }
+    const ez = $('#contZap'); if (ez) { ez.textContent = wa || ''; ez.classList.toggle('on', wa > 0); }
+    if (VIGIA.wa != null && wa > VIGIA.wa) { tocar(); if (!location.hash.startsWith('#/atendimento')) avisar('Mensagem nova no WhatsApp. Abra o Atendimento.'); }
+    VIGIA.wa = wa;
     document.title = (n ? `(${n}) ` : '') + 'Giro · gestão das lojas';
     if (VIGIA.n != null && n > VIGIA.n) { tocar(); if (!location.hash.startsWith('#/pedidos')) avisar(n === 1 ? 'Pedido novo chegando. Abra Pedidos para aceitar.' : `${n} pedidos esperando aceite.`); }
     VIGIA.n = n;
@@ -781,19 +784,19 @@ function imprimirComanda(p) {
     <p class="c-total">Total ${brl(p.total_cent)}</p><p>${esc(p.nomePagamento)}${p.troco_cent ? `<br>Troco para ${brl(p.troco_cent)}: levar ${brl(p.troco_cent - p.total_cent)}` : ''}</p>${p.obs ? `<hr><p>Obs.: ${esc(p.obs)}</p>` : ''}</div>`;
   window.print();
 }
-function novoPedidoLoja(depois) {
-  const loja = LOJA || EU.loja_id || BASE.lojas[0].id;
+function novoPedidoLoja(depois, pre = {}) {
+  const loja = pre.loja || LOJA || EU.loja_id || BASE.lojas[0].id;
   const linha = () => `<div class="linha-item"><select class="input" name="produto" aria-label="Produto">${BASE.produtos.map((p) => `<option value="${p.id}">${esc(p.nome)} · ${brl(p.preco_agora)}</option>`).join('')}</select><input class="input" name="qtd" type="number" min="1" value="1" aria-label="Quantidade"><button type="button" class="btn ghost tirar" data-tirar aria-label="Tirar este produto do pedido">Tirar</button></div>`;
-  dialogo(`<h2 id="caixaTitulo">Pedido por telefone ou WhatsApp</h2><p class="lead">Entrega feita pela loja. Entra na coluna Chegando e vira venda quando aceitar.</p>
+  dialogo(`<h2 id="caixaTitulo">Pedido por telefone ou WhatsApp</h2><p class="lead">Entrega feita pela loja. Entra na coluna Chegando e vira venda quando aceitar.${pre.conversa ? ' Fica anotado na conversa do WhatsApp.' : ''}</p>
     ${EU.papel === 'dono' ? `<div class="field"><label for="pl">Loja</label><select class="input" id="pl" name="loja">${opcoesLojas(loja)}</select></div>` : ''}
-    <div class="linha-form"><div class="field"><label for="pc">Cliente</label><input class="input" id="pc" name="cliente" maxlength="60"></div><div class="field"><label for="pf">Telefone</label><input class="input" id="pf" name="fone" inputmode="tel" placeholder="(37) 9..."></div></div>
-    <div class="linha-form"><div class="field larga"><label for="pe">Endereço</label><input class="input" id="pe" name="endereco" maxlength="120" required></div><div class="field"><label for="pb">Bairro</label><select class="input" id="pb" name="bairro"><option value="">Escolha</option>${BASE.bairros.map((x) => `<option>${esc(x)}</option>`).join('')}</select></div></div>
+    <div class="linha-form"><div class="field"><label for="pc">Cliente</label><input class="input" id="pc" name="cliente" maxlength="60" value="${esc(pre.cliente || '')}"></div><div class="field"><label for="pf">Telefone</label><input class="input" id="pf" name="fone" inputmode="tel" placeholder="(37) 9..." value="${esc(pre.fone || '')}"></div></div>
+    <div class="linha-form"><div class="field larga"><label for="pe">Endereço</label><input class="input" id="pe" name="endereco" maxlength="120" required value="${esc(pre.endereco || '')}"></div><div class="field"><label for="pb">Bairro</label><select class="input" id="pb" name="bairro"><option value="">Escolha</option>${BASE.bairros.map((x) => `<option>${esc(x)}</option>`).join('')}</select></div></div>
     <div class="field"><label>Produtos</label><div id="itensPed">${linha()}</div><button type="button" class="card-link" id="maisItem">Mais um produto</button></div>
     <div class="linha-form"><div class="field"><label for="pp">Pagamento</label><select class="input" id="pp" name="pagamento"><option value="dinheiro">Dinheiro na entrega</option><option value="pix">Pix na entrega</option><option value="cartao">Cartão na entrega</option></select></div><div class="field"><label for="pt">Troco para (R$)</label><input class="input" id="pt" name="troco" inputmode="decimal"></div></div>
     <div class="field"><label for="po">Observação</label><input class="input" id="po" name="obs" maxlength="200"></div>`,
   async (v, f) => {
     const itens = $$('.linha-item', f).map((l) => ({ produto_id: Number($('select', l).value), qtd: Number($('input', l).value) })).filter((x) => x.qtd > 0);
-    const r = await api('/api/pedidos', { ...v, loja: v.loja ? Number(v.loja) : loja, itens });
+    const r = await api('/api/pedidos', { ...v, loja: v.loja ? Number(v.loja) : loja, itens, conversa: pre.conversa || undefined });
     depois(`Pedido ${r.ref} lançado: ${brl(r.total_cent)}.`);
   });
   // com uma linha só, o Tirar some: pedido sempre tem pelo menos um produto
@@ -801,6 +804,246 @@ function novoPedidoLoja(depois) {
   $('#maisItem').onclick = () => { $('#itensPed').insertAdjacentHTML('beforeend', linha()); marcarTirar(); $('#itensPed .linha-item:last-child select').focus(); };
   $('#itensPed').onclick = (e) => { const b = e.target.closest('[data-tirar]'); if (!b) return; b.closest('.linha-item').remove(); marcarTirar(); };
   marcarTirar();
+}
+
+/* ---------- atendimento pelo WhatsApp (ideia da M7) ---------- */
+// Lista de conversas, a conversa e o cartão do cliente. Foto, figurinha, vídeo, documento, localização e áudio (com o texto do áudio)
+// aparecem na conversa. Daqui sai texto, foto, vídeo, documento e áudio gravado. Enter envia; a caixa nunca é recriada.
+const ICO = {
+  clipe: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5 12.6 20a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  enviar: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-6 16-3-7-7-1Z"/></svg>',
+  voltar: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>',
+  local: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></svg>',
+};
+const ZAP = { id: null, filtro: 'todas', busca: '', assinL: '', assinC: '', fila: [], saindo: false, gravando: null, D: null };
+const iniciais = (n) => String(n || '?').trim().split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+const horaZap = (s) => { if (!s) return ''; const d = s.slice(0, 10); return d === BASE.hoje ? s.slice(11, 16) : d === diaDe2(-1) ? 'ontem' : dataBR(d); };
+const diaDe2 = (n) => { const d = new Date(BASE.hoje + 'T12:00'); d.setDate(d.getDate() + n); return hojeLocal(d); };
+const avatar = (c, cls = '') => c.foto ? `<img class="zav ${cls}" src="${esc(c.foto)}" alt="">` : `<span class="zav ${cls}" aria-hidden="true">${esc(iniciais(c.nome))}</span>`;
+const saudacao = () => { const h = new Date().getHours(); return h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite'; };
+const RESPOSTAS = [
+  '{saudacao}, {nome}! Em que posso ajudar?',
+  'Qual o endereço para a entrega?',
+  'Pagamento na entrega: dinheiro, Pix ou cartão. Qual prefere?',
+  'Seu pedido saiu para entrega.',
+  'Recebemos o seu comprovante, obrigado!',
+  'Obrigado pela preferência, {nome}! Qualquer coisa é só chamar.',
+];
+
+function bolha(m) {
+  const h = m.em.slice(11, 16);
+  if (m.de === 'sis') return `<div class="zsis" data-m="${m.id}"><span>${esc(m.txt)} · ${horaZap(m.em)}${m.em.slice(0, 10) === BASE.hoje ? '' : ' ' + h}</span></div>`;
+  let corpo = '';
+  if (m.apagada_em) corpo = `<p class="zapag">Mensagem apagada${m.apagada_por ? ' por ' + esc(m.apagada_por) : ''}</p>${m.txt ? `<p class="zantes">${esc(m.txt)}</p>` : ''}`;
+  else {
+    const src = esc(m.midia || '');
+    if ((m.tipo === 'foto' || m.tipo === 'figurinha') && m.midia) corpo += `<button type="button" class="zfoto ${m.tipo}" data-zoom="${src}" aria-label="Abrir ${m.tipo}"><img src="${src}" alt="${m.tipo === 'foto' ? 'Foto' : 'Figurinha'}" loading="lazy"></button>`;
+    else if (m.tipo === 'video' && m.midia) corpo += `<video class="zvideo" src="${src}" controls preload="metadata"></video>`;
+    else if (m.tipo === 'audio' && m.midia) corpo += `<audio class="zaudio" src="${src}" controls preload="metadata"></audio>${m.transcricao ? `<p class="ztrans"><span>Texto do áudio</span>${esc(m.transcricao)}</p>` : m.de === 'cli' ? '<p class="ztrans vazio">O texto do áudio aparece aqui quando a transcrição terminar.</p>' : ''}`;
+    else if (m.tipo === 'doc') corpo += `<a class="zdoc" href="${src}" target="_blank" rel="noopener" download="${esc(m.nome_arq || 'arquivo')}">${ICO.doc}<span><b>${esc(m.nome_arq || 'Documento')}</b><small>Abrir o documento</small></span></a>`;
+    else if (m.tipo === 'local') { const [la, lo] = String(m.txt).split(','); corpo += `<a class="zdoc" href="https://www.google.com/maps?q=${encodeURIComponent(la)},${encodeURIComponent(lo)}" target="_blank" rel="noopener">${ICO.local}<span><b>Localização</b><small>Abrir no mapa</small></span></a>`; }
+    else if (m.tipo !== 'texto' && !m.midia) corpo += `<p class="cinza">${NOMES_TIPO[m.tipo] || 'Arquivo'} sem o arquivo</p>`;
+    if (m.txt && m.tipo !== 'local') corpo += `<p class="ztxt">${esc(m.txt)}</p>`;
+  }
+  const menu = m.de === 'nos' && m.wa && !m.apagada_em ? `<button type="button" class="zmais" data-menu="${m.id}" aria-label="Editar ou apagar">···</button>` : '';
+  return `<div class="zb ${m.de === 'nos' ? 'nos' : 'cli'}${m.tipo === 'figurinha' && !m.apagada_em ? ' sem-fundo' : ''}" data-m="${m.id}">${corpo}<p class="zmeta">${m.de === 'nos' ? esc(m.por || '') + ' · ' : ''}${h}${m.editada ? ' · editada' : ''}</p>${menu}</div>`;
+}
+const NOMES_TIPO = { foto: 'Foto', figurinha: 'Figurinha', video: 'Vídeo', audio: 'Áudio', doc: 'Documento' };
+function bolhas(msgs) {
+  let dia = '', h = '';
+  for (const m of msgs) { const d = m.em.slice(0, 10); if (d !== dia) { dia = d; h += `<p class="zdia"><span>${d === BASE.hoje ? 'Hoje' : d === diaDe2(-1) ? 'Ontem' : `${diaSemana(d)}, ${dataBR(d)}`}</span></p>`; } h += bolha(m); }
+  return h + ZAP.fila.filter((x) => x.conversa === ZAP.id).map((x) => `<div class="zb nos saindo"><p class="ztxt">${esc(x.texto || (x.tipo === 'audio' ? 'Áudio' : x.nome || 'Arquivo'))}</p><p class="zmeta">${x.erro ? `<span class="neg">Não saiu: ${esc(x.erro)}</span>` : 'saindo'}</p></div>`).join('');
+}
+function linhaConversa(c) {
+  return `<button type="button" class="zl-item${c.id === ZAP.id ? ' on' : ''}" data-c="${c.id}">${avatar(c)}<span class="zl-meio"><b>${esc(c.nome)}</b><small>${c.ultima_de === 'nos' ? 'Você: ' : ''}${esc(c.ultima_txt || '')}</small></span>
+    <span class="zl-fim"><small class="num">${horaZap(c.ultima_em)}</small>${c.nao_lidas ? `<i class="znl num">${c.nao_lidas}</i>` : c.status === 'resolvida' ? '<i class="zok">resolvida</i>' : ''}${!LOJA && EU.papel === 'dono' && c.loja ? `<em>${esc(c.loja.replace('Loja ', ''))}</em>` : ''}</span></button>`;
+}
+function cartaoCliente(D) {
+  const c = D.conversa, k = D.cliente;
+  const peds = D.pedidos.length ? `<div class="zk-bloco"><h3>Pedido em andamento</h3>${D.pedidos.map((p) => `<a class="zk-ped" href="#/pedidos"><b>${esc(p.ref)}</b><span>${{ novo: 'Chegando', separando: 'Separando', pronto: 'Pronto', saiu: 'Na rua' }[p.status]}</span><span class="num">${brl(p.total_cent)}</span></a>`).join('')}</div>` : '';
+  if (!k) return `<div class="zk-topo">${avatar(c, 'g')}<h2>${esc(c.nome)}</h2><p class="num">${esc(c.fone ? `(${c.fone.slice(0, 2)}) ${c.fone.slice(2, 7)}-${c.fone.slice(7)}` : 'sem número')}</p></div>
+    <p class="lead">Ainda não comprou com telefone no Giro. Lance o pedido por aqui: o telefone entra e a pessoa passa a aparecer em Clientes.</p>${peds}`;
+  return `<div class="zk-topo">${avatar(c, 'g')}<h2>${esc(k.nome)}</h2><p class="num">(${k.fone.slice(0, 2)}) ${k.fone.slice(2, 7)}-${k.fone.slice(7)}${k.bairro ? ' · ' + esc(k.bairro) : ''}</p></div>
+    <div class="zk-kpis"><div><small>Gasto em 90 dias</small><b class="num">${brl(k.gasto90)}</b></div><div><small>Pedidos em 90 dias</small><b class="num">${nf.format(k.pedidos90)}</b></div><div><small>Cliente desde</small><b class="num">${k.desde ? dataBR(k.desde) + '/' + k.desde.slice(2, 4) : '–'}</b></div><div><small>Última compra</small><b class="num">${k.ultima ? horaZap(k.ultima) : '–'}</b></div></div>
+    ${peds}
+    ${k.gosta.length ? `<div class="zk-bloco"><h3>O que mais compra</h3><ul>${k.gosta.map((g) => `<li><span>${esc(g.nome)}</span><b class="num">${nf.format(g.qtd)}</b></li>`).join('')}</ul></div>` : ''}
+    ${k.ultimas.length ? `<div class="zk-bloco"><h3>Últimas compras</h3>${k.ultimas.map((v) => `<div class="zk-venda"><p><b class="num">${dataBR(v.criado_em)}</b> · ${esc(BASE.canais[v.canal])} · ${esc(v.loja.replace('Loja ', ''))}<span class="num">${brl(v.total_cent)}</span></p><small>${v.itens.map((i) => `${nf.format(i.qtd)} ${esc(i.nome)}`).join(', ')}</small></div>`).join('')}</div>` : ''}
+    ${k.aceita_promo ? '' : '<p class="cinza mt">Pediu para não receber promoção.</p>'}`;
+}
+
+TELA.atendimento = async (tela) => {
+  const E = await api('/api/whatsapp/estado').catch(() => ({ numeros: [], demo: false, configurado: false }));
+  const fora = E.numeros.filter((x) => x.estado !== 'open' && (!LOJA || !x.loja_id || x.loja_id === LOJA));
+  tela.innerHTML = titulo('Atendimento', 'O WhatsApp das lojas num lugar só. Cada conversa mostra quem é o cliente, o que ele compra e vira pedido com um clique.',
+    `${E.demo ? '<button type="button" class="btn" id="zsim">Simular mensagem</button>' : ''}<button type="button" class="btn" id="znum">Números${fora.length ? ` <span class="pill neg">${fora.length} fora</span>` : ''}</button>`) + `
+    ${!E.configurado ? '<p class="aviso-falta">O WhatsApp ainda não está ligado neste servidor. O LEIA-ME mostra como subir com o Docker (Giro e Evolution juntos).</p>' : ''}
+    <div class="zap" id="zap"><aside class="zap-lista"><div class="zap-busca"><input class="input" id="zb" type="search" placeholder="Buscar nome, telefone ou mensagem" aria-label="Buscar conversa" value="${esc(ZAP.busca)}">
+      <div class="zfiltros" role="group" aria-label="Filtro">${[['todas', 'Todas'], ['nao_lidas', 'Não lidas'], ['abertas', 'Abertas'], ['resolvidas', 'Resolvidas']].map(([k, n]) => `<button type="button" data-f="${k}" aria-pressed="${k === ZAP.filtro}">${n}</button>`).join('')}</div></div>
+      <div class="zl" id="zl"></div></aside>
+    <section class="zap-chat" id="zc"><div class="zvazio"><p>Escolha uma conversa.</p></div></section>
+    <aside class="zap-card" id="zk"></aside></div>`;
+  ZAP.assinL = ZAP.assinC = '';
+  const lista = async () => {
+    const L = await api(comLoja(`/api/atendimento?filtro=${ZAP.filtro}&busca=${encodeURIComponent(ZAP.busca)}`));
+    const a = JSON.stringify(L.conversas.map((c) => [c.id, c.ultima_em, c.nao_lidas, c.status, c.nome, c.foto, c.ultima_txt]));
+    if (a !== ZAP.assinL || !$('#zl').children.length) { ZAP.assinL = a; $('#zl').innerHTML = L.conversas.map(linhaConversa).join('') || `<div class="empty">${ZAP.busca ? 'Nada com essa busca.' : 'Nenhuma conversa aqui.'}</div>`; }
+    return L;
+  };
+  const abrirConversa = async (id, forcar) => {
+    const mudou = id !== ZAP.id; ZAP.id = id;
+    $$('#zl .zl-item').forEach((x) => x.classList.toggle('on', Number(x.dataset.c) === id));
+    $('#zap').classList.add('na-conversa');
+    const D = ZAP.D = await api('/api/atendimento/' + id);
+    const c = D.conversa;
+    const a = JSON.stringify([D.msgs.map((m) => [m.id, m.txt, m.editada, m.apagada_em, m.transcricao]), c.nome, c.status, c.loja_id, c.foto, ZAP.fila.map((x) => x.erro), D.pedidos.length]);
+    if (!mudou && !forcar && a === ZAP.assinC) return;
+    ZAP.assinC = a;
+    if (mudou || !$('#zform')) {
+      $('#zc').innerHTML = `<header class="zch" id="zch"></header><div class="zmsgs" id="zm" tabindex="0" aria-label="Mensagens" aria-live="polite"></div>
+        <form class="zcomp" id="zform" autocomplete="off"><input type="file" id="zfile" hidden accept="image/*,video/*,application/pdf,.doc,.docx,.xls,.xlsx,.txt,.csv">
+          <button type="button" class="zico" id="zclip" aria-label="Mandar foto, vídeo ou documento" title="Foto, vídeo ou documento">${ICO.clipe}</button>
+          <div class="zprontas-w"><button type="button" class="zico txt" id="zpr" aria-expanded="false" title="Respostas prontas">Prontas</button><div class="zprontas" id="zprl" hidden>${RESPOSTAS.map((r, i) => `<button type="button" data-r="${i}">${esc(r.replace('{saudacao}', saudacao()))}</button>`).join('')}</div></div>
+          <textarea class="input" id="zt" rows="1" placeholder="Mensagem" title="Enter envia. Shift+Enter pula linha." aria-label="Mensagem"></textarea>
+          <button type="button" class="zico" id="zmic" aria-label="Gravar áudio" title="Gravar áudio">${ICO.mic}</button>
+          <button class="zico env" id="zenv" aria-label="Enviar">${ICO.enviar}</button></form>`;
+      ligarCaixa();
+    }
+    const fone = c.fone ? `(${c.fone.slice(0, 2)}) ${c.fone.slice(2, 7)}-${c.fone.slice(7)}` : '';
+    $('#zch').innerHTML = `<button type="button" class="zico zvoltar" id="zvolta" aria-label="Voltar para a lista">${ICO.voltar}</button>${avatar(c)}
+      <div class="zch-nome"><button type="button" class="zrenomear" id="zren" title="Trocar o nome">${esc(c.nome)}</button><small>${esc(fone)}${c.loja ? ' · número da ' + esc(c.loja) : ''}${c.atendente ? ' · atendido por ' + esc(c.atendente) : ''}</small></div>
+      <div class="zch-acoes">${E.demo ? '<button type="button" class="btn ghost" id="zresp">Cliente responde</button>' : ''}<button type="button" class="btn primary" id="zped">Lançar pedido</button><button type="button" class="btn" id="zres">${c.status === 'resolvida' ? 'Reabrir' : 'Resolver'}</button></div>`;
+    const zm = $('#zm'), noFim = zm.scrollHeight - zm.scrollTop - zm.clientHeight < 80;
+    zm.innerHTML = bolhas(D.msgs);
+    if (mudou || noFim) { zm.scrollTop = zm.scrollHeight; ZAP.colar = true; }
+    if (!zm.dataset.ligado) { zm.dataset.ligado = 1; const fim = () => { if (ZAP.colar) zm.scrollTop = zm.scrollHeight; }; zm.addEventListener('load', fim, true); zm.addEventListener('loadedmetadata', fim, true); zm.addEventListener('scroll', () => { ZAP.colar = zm.scrollHeight - zm.scrollTop - zm.clientHeight < 80; }); }
+    $('#zk').innerHTML = cartaoCliente(D);
+    if (c.nao_lidas) { api(`/api/atendimento/${id}/lida`, {}).then(() => { vigiarPedidos(); lista(); }).catch(() => {}); }
+    $('#zvolta').onclick = () => { $('#zap').classList.remove('na-conversa'); ZAP.id = null; $$('#zl .zl-item').forEach((x) => x.classList.remove('on')); };
+    $('#zren').onclick = () => dialogo(`<h2 id="caixaTitulo">Nome do contato</h2><p class="lead">Vale aqui e em Clientes.</p><div class="field"><label for="zn">Nome</label><input class="input" id="zn" name="nome" maxlength="60" value="${esc(c.nome)}" required></div>`,
+      async (v) => { await api(`/api/atendimento/${id}/nome`, v); avisar('Nome trocado.'); await abrirConversa(id, true); lista(); });
+    $('#zres').onclick = async () => { await api(`/api/atendimento/${id}/resolver`, { reabrir: c.status === 'resolvida' }); avisar(c.status === 'resolvida' ? 'Conversa reaberta.' : 'Conversa resolvida.'); await abrirConversa(id, true); lista(); };
+    $('#zped').onclick = () => novoPedidoLoja((msg) => { avisar(msg); vigiarPedidos(); abrirConversa(id, true); }, { cliente: c.nome, fone: c.fone ? c.fone : '', endereco: D.cliente?.bairro ? '' : '', conversa: id, loja: c.loja_id || undefined });
+    if ($('#zresp')) $('#zresp').onclick = async () => { await api('/api/whatsapp/simular', { conversa: id }); await abrirConversa(id, true); lista(); };
+  };
+  // a caixa de texto é criada uma vez por conversa: o que se digita nunca some numa atualização
+  function ligarCaixa() {
+    const t = $('#zt');
+    const crescer = () => { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight + 2) + 'px'; };
+    t.addEventListener('input', crescer);
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#zform').requestSubmit(); } });
+    $('#zform').onsubmit = (e) => { e.preventDefault(); const txt = t.value.trim(); if (!txt) return; t.value = ''; crescer(); t.focus(); mandar({ conversa: ZAP.id, texto: txt }); };
+    $('#zclip').onclick = () => $('#zfile').click();
+    $('#zfile').onchange = () => { const f = $('#zfile').files[0]; $('#zfile').value = ''; if (f) previaArquivo(f); };
+    t.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files || [])][0]; if (f) { e.preventDefault(); previaArquivo(f); } });
+    const zc = $('#zc');
+    zc.ondragover = (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); zc.classList.add('soltar'); } };
+    zc.ondragleave = () => zc.classList.remove('soltar');
+    zc.ondrop = (e) => { e.preventDefault(); zc.classList.remove('soltar'); const f = e.dataTransfer.files[0]; if (f) previaArquivo(f); };
+    $('#zpr').onclick = () => { const l = $('#zprl'), on = l.hidden; l.hidden = !on; $('#zpr').setAttribute('aria-expanded', String(on)); };
+    $('#zprl').onclick = (e) => { const b = e.target.closest('[data-r]'); if (!b) return; const nome = (ZAP.D?.conversa.nome || '').split(' ')[0];
+      t.value = RESPOSTAS[b.dataset.r].replace('{saudacao}', saudacao()).replace('{nome}', /^\(/.test(nome) ? '' : nome).replace(/, !/, '!').replace(/ ,/, ','); $('#zprl').hidden = true; $('#zpr').setAttribute('aria-expanded', 'false'); crescer(); t.focus(); };
+    $('#zmic').onclick = () => gravar();
+  }
+  // fila de envio: aparece "saindo" na hora e as seguintes esperam a anterior
+  async function mandar(x) {
+    ZAP.fila.push(x); abrirConversa(ZAP.id, true);
+    if (ZAP.saindo) return; ZAP.saindo = true;
+    while (ZAP.fila.some((y) => !y.erro)) {
+      const y = ZAP.fila.find((z) => !z.erro);
+      try { await api(`/api/atendimento/${y.conversa}/${y.tipo ? 'arquivo' : 'enviar'}`, y.tipo ? { tipo: y.tipo, mime: y.mime, nome: y.nome, legenda: y.legenda, b64: y.b64 } : { texto: y.texto }); ZAP.fila.splice(ZAP.fila.indexOf(y), 1); }
+      catch (e) { y.erro = e.message; setTimeout(() => { const i = ZAP.fila.indexOf(y); if (i >= 0) ZAP.fila.splice(i, 1); if (ZAP.id === y.conversa) abrirConversa(ZAP.id, true); }, 8000); avisar(e.message, true); }
+      if (ZAP.id === y.conversa) await abrirConversa(ZAP.id, true).catch(() => {});
+    }
+    ZAP.saindo = false; lista();
+  }
+  const base64 = (f) => new Promise((ok, falha) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = falha; r.readAsDataURL(f); });
+  // foto colada, arrastada ou anexada: mostra antes, com legenda, e só sai no Enviar
+  function previaArquivo(f) {
+    if (f.size > 16e6) return avisar('Arquivo grande demais (até 16 MB).', true);
+    const tipo = f.type.startsWith('image/') ? 'foto' : f.type.startsWith('video/') ? 'video' : 'doc';
+    const url = URL.createObjectURL(f);
+    dialogo(`<h2 id="caixaTitulo">Mandar ${tipo === 'foto' ? 'foto' : tipo === 'video' ? 'vídeo' : 'documento'} para ${esc(ZAP.D?.conversa.nome || '')}</h2>
+      <div class="zprev">${tipo === 'foto' ? `<img src="${url}" alt="Prévia">` : tipo === 'video' ? `<video src="${url}" controls></video>` : `<p class="zdoc">${ICO.doc}<span><b>${esc(f.name)}</b><small>${nf.format(Math.ceil(f.size / 1024))} KB</small></span></p>`}</div>
+      <div class="field"><label for="zleg">Legenda</label><input class="input" id="zleg" name="legenda" maxlength="1000"></div>`,
+    async (v) => { mandar({ conversa: ZAP.id, tipo, mime: f.type || 'application/octet-stream', nome: f.name, legenda: v.legenda, b64: await base64(f), texto: v.legenda || f.name }); });
+    $('#caixa').addEventListener('close', () => URL.revokeObjectURL(url), { once: true });
+    $('#caixa .btn.primary').textContent = 'Enviar';
+  }
+  // áudio gravado na tela sai como mensagem de voz
+  async function gravar() {
+    const b = $('#zmic');
+    if (ZAP.gravando) { ZAP.gravando.stop(); return; }
+    let s; try { s = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return avisar('O navegador não liberou o microfone.', true); }
+    const tipo = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find((x) => window.MediaRecorder?.isTypeSupported?.(x)) || '';
+    const r = new MediaRecorder(s, tipo ? { mimeType: tipo } : {}), partes = [], ini = Date.now(), conversa = ZAP.id;
+    ZAP.gravando = r; b.classList.add('gravando'); b.setAttribute('aria-label', 'Parar e enviar o áudio');
+    const rel = setInterval(() => { const x = Math.floor((Date.now() - ini) / 1000); b.dataset.t = `${Math.floor(x / 60)}:${String(x % 60).padStart(2, '0')}`; }, 250);
+    r.ondataavailable = (e) => e.data.size && partes.push(e.data);
+    r.onstop = async () => {
+      clearInterval(rel); s.getTracks().forEach((x) => x.stop()); ZAP.gravando = null; b.classList.remove('gravando'); delete b.dataset.t; b.setAttribute('aria-label', 'Gravar áudio');
+      if (Date.now() - ini < 800) return avisar('Áudio curto demais.', true);
+      const blob = new Blob(partes, { type: (r.mimeType || 'audio/webm').split(';')[0] });
+      mandar({ conversa, tipo: 'audio', mime: blob.type, nome: 'audio.webm', b64: await base64(blob), texto: 'Áudio' });
+    };
+    r.start();
+  }
+  // editar (até 15 min) e apagar para todos (até 2 dias): só o que nós mandamos
+  $('#zc').addEventListener('click', (e) => {
+    const z = e.target.closest('[data-zoom]');
+    if (z) { const d = $('#caixa'); d.innerHTML = `<div class="form zoom"><img src="${esc(z.dataset.zoom)}" alt="Foto"><div class="fim-dialogo"><button type="button" class="btn primary" data-fechar>Fechar</button></div></div>`; $('[data-fechar]', d).onclick = () => d.close(); d.showModal(); return; }
+    const mb = e.target.closest('[data-menu]'); if (!mb) return;
+    const m = ZAP.D.msgs.find((x) => x.id === Number(mb.dataset.menu)); if (!m) return;
+    const podeEditar = m.tipo === 'texto' && Date.now() - new Date(m.em.replace(' ', 'T')).getTime() < 15 * 60e3;
+    dialogo(`<h2 id="caixaTitulo">Mensagem enviada às ${m.em.slice(11, 16)}</h2><p class="lead">${esc(resumo(m))}</p>
+      <div class="escolha"><label class="opcao"><input type="radio" name="acao" value="editar" ${podeEditar ? 'checked' : 'disabled'}><span><b>Editar</b><small>${podeEditar ? 'O cliente vê a mensagem trocada, marcada como editada.' : 'O WhatsApp só deixa editar texto até 15 minutos depois.'}</small></span></label>
+      <label class="opcao"><input type="radio" name="acao" value="apagar" ${podeEditar ? '' : 'checked'}><span><b>Apagar para todos</b><small>Some do WhatsApp do cliente. Aqui fica guardado como apagada.</small></span></label></div>
+      ${podeEditar ? `<div class="field"><label for="zed">Texto novo</label><textarea class="input" id="zed" name="texto" rows="3">${esc(m.txt)}</textarea></div>` : ''}`,
+    async (v) => { await api(`/api/atendimento/msg/${m.id}/${v.acao}`, v.acao === 'editar' ? { texto: v.texto } : {}); avisar(v.acao === 'editar' ? 'Mensagem editada.' : 'Mensagem apagada para todos.'); await abrirConversa(ZAP.id, true); });
+  });
+  const resumo = (m) => (m.tipo === 'texto' ? m.txt : NOMES_TIPO[m.tipo] + (m.txt ? ': ' + m.txt : ''));
+
+  $('#zl').onclick = (e) => { const b = e.target.closest('[data-c]'); if (b) abrirConversa(Number(b.dataset.c)).catch((er) => avisar(er.message, true)); };
+  $('#zb').oninput = () => { clearTimeout(ZAP.tb); ZAP.tb = setTimeout(() => { ZAP.busca = $('#zb').value.trim(); ZAP.assinL = ''; lista(); }, 250); };
+  $('.zfiltros', tela).onclick = (e) => { const b = e.target.closest('[data-f]'); if (!b) return; ZAP.filtro = b.dataset.f; $$('.zfiltros button', tela).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); ZAP.assinL = ''; lista(); };
+  if ($('#zsim')) $('#zsim').onclick = async () => { try { const r = await api('/api/whatsapp/simular', {}); tocar(); avisar(`Mensagem nova (${NOMES_TIPO[r.tipo] || 'texto'}) no número da ${r.loja}.`); await lista(); vigiarPedidos(); } catch (er) { avisar(er.message, true); } };
+  $('#znum').onclick = () => numerosWhatsapp(E, () => TELA.atendimento(tela));
+
+  const L = await lista();
+  const alvo = ZAP.id && L.conversas.some((c) => c.id === ZAP.id) ? ZAP.id : innerWidth > 900 ? L.conversas.find((c) => c.status === 'aberta')?.id : null;
+  ZAP.id = null; if (alvo) await abrirConversa(alvo);
+  // conversa viva: confere a cada 4 segundos, sem recriar a caixa de texto
+  clearInterval(TELA.atendimento.t);
+  TELA.atendimento.t = setInterval(async () => {
+    if (!location.hash.startsWith('#/atendimento')) return clearInterval(TELA.atendimento.t);
+    if ($('#caixa').open || document.hidden) return;
+    try { await lista(); if (ZAP.id && !ZAP.saindo) await abrirConversa(ZAP.id); } catch {}
+  }, 4000);
+};
+
+function numerosWhatsapp(E, depois) {
+  const nome = (x) => (x.loja_id ? nomeLoja(x.loja_id) : 'As 3 lojas');
+  const est = { open: ['pos', 'Conectado'], connecting: ['warn', 'Esperando o QR'], close: ['neg', 'Desconectado'], 'sem-instancia': ['neg', 'Nunca conectado'], fora: ['neg', 'Servidor do WhatsApp fora'] };
+  const d = $('#caixa');
+  d.innerHTML = `<div class="form"><h2 id="caixaTitulo">Números do WhatsApp</h2><p class="lead">Cada loja tem o seu número. As conversas de cada número chegam com o nome da loja, e a equipe de cada loja vê só as dela.${E.demo ? ' Na demonstração os números são de mentira e já estão conectados.' : ''}</p>
+    ${E.numeros.length ? `<div class="znums">${E.numeros.map((x) => `<div class="znum"><span><b>${esc(nome(x))}</b><small>${esc(x.numero || x.instancia)}</small></span><span class="pill ${est[x.estado]?.[0] || 'neg'}">${est[x.estado]?.[1] || x.estado}</span>
+      ${EU.papel === 'dono' ? (x.estado === 'open' ? `<button type="button" class="btn" data-des="${esc(x.instancia)}">Desconectar</button>` : `<button type="button" class="btn primary" data-con="${esc(x.instancia)}">Conectar</button>`) : ''}</div>`).join('')}</div>`
+      : '<div class="empty">Nenhum número configurado. O LEIA-ME mostra como ligar a Evolution pelo Docker e dizer qual número é de qual loja.</div>'}
+    <div id="zqr"></div><div class="fim-dialogo"><button type="button" class="btn primary" data-fechar>Fechar</button></div></div>`;
+  $('[data-fechar]', d).onclick = () => { d.close(); depois(); };
+  $('.form', d).onclick = async (e) => {
+    const c = e.target.closest('[data-con]'), x = e.target.closest('[data-des]');
+    try {
+      if (x) { await api('/api/whatsapp/desconectar', { instancia: x.dataset.des }); avisar('Número desconectado.'); d.close(); depois(); }
+      if (c) {
+        const r = await api('/api/whatsapp/conectar', { instancia: c.dataset.con });
+        if (r.estado === 'open' || r.demo) { avisar('Número conectado.'); d.close(); return depois(); }
+        $('#zqr').innerHTML = r.qr ? `<div class="zqr"><img src="${esc(r.qr)}" alt="QR para ler no celular"><p class="lead">No celular da loja: WhatsApp, Aparelhos conectados, Conectar aparelho, e leia este código.${r.codigo ? ` Ou use o código <b class="num">${esc(r.codigo)}</b>.` : ''}</p></div>` : '<p class="lead">O WhatsApp não mandou o QR. Tente de novo em alguns segundos.</p>';
+      }
+    } catch (er) { avisar(er.message, true); }
+  };
+  d.showModal();
 }
 
 /* ---------- cadastros ---------- */

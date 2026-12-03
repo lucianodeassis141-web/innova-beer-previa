@@ -3,6 +3,7 @@ import { guardarSenha } from './rotas.js';
 import { iso, diaDe, somarDias, inicioDoDia, TAXAS_PADRAO, criarGiro } from './giro.js';
 import { criarPedidos } from './pedidos.js';
 import { BAIRROS as MAPA } from './bairros.js';
+import { semearAtendimento } from './atendimento.js';
 // Demonstração do Giro: banco novo com 3 lojas, produtos de depósito de bebidas e 4 meses de vendas inventadas.
 // Tudo aqui é exemplo (lojas, clientes, números). Some ao fechar. Uso: node scripts/demo.js [porta]
 
@@ -190,6 +191,7 @@ export function semear(b, agora = new Date()) {
   b.faz("insert into usuarios (nome, login, senha, papel, loja_id) values ('Warley', 'warley', ?, 'dono', null)", guardarSenha('giro-demo'));
   lojas.forEach((l, i) => b.faz("insert into usuarios (nome, login, senha, papel, loja_id) values (?, ?, ?, 'equipe', ?)", `Gestor ${l.nome}`, GERENTES[i], guardarSenha('giro-demo'), l.id));
   semearPedidos(b, agora, lojas);
+  semearAtendimento(b, criarGiro(b, () => new Date())); // conversas de WhatsApp de exemplo, com foto, áudio, vídeo e documento
   b.gravarConfig('tema', 'innova'); // a demo abre nas cores da Innova Beer (preto, branco e o vermelho do logo)
 }
 
