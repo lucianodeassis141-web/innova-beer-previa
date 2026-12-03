@@ -103,8 +103,8 @@ export function criarPedidos(b, G) {
     if (!m) throw new Erro('Escreva o motivo.');
     return b.tx(() => {
       const p = ler(id);
-      if (['entregue', 'recusado', 'cancelado'].includes(p.status)) throw new Erro(p.status === 'entregue' ? 'Pedido já entregue. Se precisar, cancele a venda no Vender.' : 'Esse pedido já foi encerrado.', 409);
-      if (p.venda_id) G.cancelarVenda(p.venda_id, u);
+      if (['entregue', 'recusado', 'cancelado'].includes(p.status)) throw new Erro(p.status === 'entregue' ? 'Pedido já entregue. Se precisar, cancele ou devolva na tela Vendas.' : 'Esse pedido já foi encerrado.', 409);
+      if (p.venda_id) G.cancelarVenda(p.venda_id, u, `Pedido ${p.ref}: ${m}`);
       const st = p.status === 'novo' ? 'recusado' : 'cancelado';
       b.faz('update pedidos set status = ?, motivo = ?, fechado_em = ?, por = ? where id = ?', st, m, G.t(), u, p.id);
       ev(p.id, `${st}: ${m}`, u);

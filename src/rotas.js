@@ -52,7 +52,7 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
   rota('POST', '/api/sair', 'equipe', ({ q, r }) => { b.faz('delete from sessoes where id = ?', sha(biscoito(q))); r.setHeader('Set-Cookie', 'giro=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'); return { ok: true }; });
 
   rota('GET', '/api/base', 'equipe', ({ u }) => ({
-    lojas: G.lojas(), canais: CANAIS, canaisPedido: NOME_CANAL_PEDIDO, bairros: BAIRROS.map((x) => x.nome).sort((x, z) => x.localeCompare(z, 'pt-BR')), motivos: MOTIVOS_QUEBRA, regras: G.cfg(), hoje: G.hoje(), agora: G.t(),
+    lojas: G.lojas(), canais: CANAIS, canaisPedido: NOME_CANAL_PEDIDO, bairros: BAIRROS.map((x) => x.nome).sort((x, z) => x.localeCompare(z, 'pt-BR')), motivos: MOTIVOS_QUEBRA, taxas: G.taxas(), regras: G.cfg(), hoje: G.hoje(), agora: G.t(),
     produtos: G.produtos().map((p) => { const pr = G.precoAgora(p, u.loja_id || G.lojas()[0].id); return { ...p, preco_agora: pr.preco, promo: !!pr.promo }; }),
   }));
   rota('GET', '/api/hoje', 'dono', ({ u }) => {
@@ -69,7 +69,11 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     return b.todos(`select v.*, l.nome loja, c.nome cliente, c.fone from vendas v join lojas l on l.id = v.loja_id left join clientes c on c.id = v.cliente_id
       where v.criado_em >= ? ${l ? 'and v.loja_id = ' + l : ''} order by v.criado_em desc, v.id desc limit 15`, G.hoje() + ' 00:00:00');
   });
-  rota('POST', '/api/vendas/:id/cancelar', 'equipe', ({ p, u }) => { const v = b.um('select loja_id from vendas where id = ?', p.id); if (v && u.papel !== 'dono' && v.loja_id !== u.loja_id) throw new Erro('Venda de outra loja.', 403); return G.cancelarVenda(p.id, u.login); });
+  const vendaDaLoja = (id, u) => { const v = b.um('select loja_id from vendas where id = ?', id); if (v && u.papel !== 'dono' && v.loja_id !== u.loja_id) throw new Erro('Venda de outra loja.', 403); };
+  rota('GET', '/api/vendas/lista', 'equipe', ({ s, u }) => G.listarVendas({ loja: lojaDe(u, s.get('loja')), dia: s.get('dia'), busca: s.get('busca') }));
+  rota('POST', '/api/vendas/:id/cancelar', 'equipe', ({ p, d, u }) => { vendaDaLoja(p.id, u); return G.cancelarVenda(p.id, u.login, d.motivo); });
+  rota('POST', '/api/vendas/:id/devolver', 'equipe', ({ p, d, u }) => { vendaDaLoja(p.id, u); return G.devolver(p.id, d, u.login); });
+  rota('GET', '/api/clientes/achar', 'equipe', ({ s }) => G.acharClientes(s.get('q')));
 
   rota('GET', '/api/estoque', 'equipe', ({ s, u }) => G.estoque(lojaDe(u, s.get('loja'))));
   rota('GET', '/api/validade', 'equipe', ({ s, u }) => G.validade(lojaDe(u, s.get('loja'))));

@@ -41,7 +41,7 @@ $('#sair').addEventListener('click', async () => { await api('/api/sair', {}).ca
 $('#abrirMenu').addEventListener('click', () => { const m = $('#menu'), on = !m.classList.contains('open'); m.classList.toggle('open', on); $('#abrirMenu').setAttribute('aria-expanded', on); });
 
 const TELAS = [
-  ['Dia a dia', [['hoje', 'Hoje', 'dono'], ['pedidos', 'Pedidos'], ['vender', 'Vender'], ['caixa', 'Caixa']]],
+  ['Dia a dia', [['hoje', 'Hoje', 'dono'], ['pedidos', 'Pedidos'], ['vender', 'Vender'], ['vendas', 'Vendas e devoluções'], ['caixa', 'Caixa']]],
   ['Dinheiro', [['lucro', 'Faturamento e lucro', 'dono'], ['relatorios', 'Relatórios', 'dono'], ['precos', 'Preços e margem', 'dono']]],
   ['Estoque', [['estoque', 'Estoque e compras'], ['validade', 'Validade'], ['inventario', 'Inventário'], ['quebras', 'Quebras']]],
   ['Clientes', [['clientes', 'Clientes', 'dono'], ['mapa', 'Mapa de Arcos', 'dono']]],
@@ -132,6 +132,30 @@ function acaoQuebra(l, depois) {
   async (v) => { const r = await api('/api/quebras', { loja: l.loja_id, produto_id: l.produto_id, qtd: Number(v.qtd), motivo: v.motivo, lote_id: l.lote_id }); avisar(`Quebra lançada: ${brl(r.valor_cent)} no custo.`); depois?.(); });
 }
 
+/* ---------- cancelar e devolver venda (motivo obrigatório, com motivos prontos) ---------- */
+const MOTIVOS_CANCELAR = ['Cliente desistiu', 'Venda lançada errada', 'Pedido cancelado no app', 'Pagamento não passou'];
+const MOTIVOS_DEVOLVER = ['Produto com defeito', 'Produto vencido', 'Veio errado', 'Cliente trocou', 'Cliente desistiu'];
+const camposMotivo = (lista) => `<div class="field"><label for="mtv">Motivo</label><div class="chips" data-chips>${lista.map((m) => `<button type="button" class="chip" data-m="${esc(m)}">${esc(m)}</button>`).join('')}</div><input class="input mt-s" id="mtv" name="motivo" placeholder="Escolha acima ou escreva" required maxlength="160"></div>`;
+const ligarChips = () => { const c = $('#caixa [data-chips]'); if (c) c.onclick = (e) => { const b = e.target.closest('[data-m]'); if (!b) return; $('#mtv').value = b.dataset.m; $$('.chip', c).forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }; };
+const resumoVenda = (v) => `#${v.id} · ${dataBR(v.criado_em)} ${v.criado_em.slice(11, 16)} · ${esc(v.loja)} · ${BASE.canais[v.canal]}${v.ref ? ' ' + esc(v.ref) : ''} · ${brl(v.total_cent)}`;
+function acaoCancelar(v, depois) {
+  dialogo(`<h2 id="caixaTitulo">Cancelar a venda inteira</h2><p class="lead">${resumoVenda(v)}<br>Todo o produto volta para o estoque, no lote de onde saiu, e ${brl(v.total_cent)} saem do caixa${v.criado_em.slice(0, 10) === BASE.hoje ? ' de hoje' : ' de hoje, como estorno'}.</p>${camposMotivo(MOTIVOS_CANCELAR)}`,
+    async (x) => { const r = await api(`/api/vendas/${v.id}/cancelar`, { motivo: x.motivo }); avisar(`Venda cancelada: ${nf.format(r.itens)} ${r.itens === 1 ? 'item voltou' : 'itens voltaram'} para o estoque e ${brl(r.valor_cent)} saíram do caixa.`); depois?.(); });
+  ligarChips();
+}
+function acaoDevolver(v, depois) {
+  dialogo(`<h2 id="caixaTitulo">Troca ou devolução</h2><p class="lead">${resumoVenda(v)}<br>Marque só o que voltou. Volta para o estoque e o valor desses itens sai do caixa de hoje. O resto da venda continua.</p>
+    <table class="carrinho devolver"><thead><tr><th>Produto</th><th class="n">Vendido</th><th class="n">Voltou</th><th class="n">Valor</th></tr></thead><tbody>${v.itens.map((i, k) => `<tr><td>${esc(i.nome)}<span class="sub">${brl(i.preco_cent)} cada</span></td><td class="n num">${nf.format(i.qtd)}</td>
+      <td class="n"><span class="qtd"><button type="button" data-dm="${k}" aria-label="Menos">${MENOS}</button><input name="q${k}" data-dq="${k}" value="0" inputmode="numeric" aria-label="Quantos ${esc(i.nome)} voltaram"><button type="button" data-dp="${k}" aria-label="Mais">+</button></span></td><td class="n num" data-dv="${k}">${brl(0)}</td></tr>`).join('')}</tbody></table>
+    <div class="total-venda"><span class="cinza">Sai do caixa</span><span class="valor" id="totDev">${brl(0)}</span></div>${camposMotivo(MOTIVOS_DEVOLVER)}`,
+    async (x) => { const itens = v.itens.map((i, k) => ({ produto_id: i.produto_id, qtd: Number(x['q' + k]) || 0 })); const r = await api(`/api/vendas/${v.id}/devolver`, { itens, motivo: x.motivo }); avisar(r.cancelada ? `Voltou tudo: ${brl(r.valor_cent)} saíram do caixa e a venda ficou cancelada.` : `Devolução lançada: ${brl(r.valor_cent)} saíram do caixa. A venda agora é de ${brl(r.total_cent)}.`); depois?.(); });
+  const d = $('#caixa');
+  const conta = () => { let t = 0; v.itens.forEach((i, k) => { const inp = $(`[data-dq="${k}"]`, d); const q = Math.max(0, Math.min(i.qtd, parseInt(inp.value, 10) || 0)); inp.value = q; t += q * i.preco_cent; $(`[data-dv="${k}"]`, d).textContent = brl(q * i.preco_cent); }); $('#totDev', d).textContent = brl(t); };
+  $('.devolver', d).onclick = (e) => { const m = e.target.closest('[data-dm]'), p = e.target.closest('[data-dp]'); const k = (m || p)?.dataset.dm ?? (m || p)?.dataset.dp; if (k == null) return; const inp = $(`[data-dq="${k}"]`, d); inp.value = (parseInt(inp.value, 10) || 0) + (p ? 1 : -1); conta(); };
+  $('.devolver', d).oninput = conta;
+  ligarChips(); $(`[data-dp="0"]`, d)?.focus();
+}
+
 /* ---------- a corrida contra a validade (o que vence antes de vender) ---------- */
 let GRUPO = 0;
 function corrida(lotes, depois, { escala = 30, vazio = 'Nenhum lote vai vencer antes de vender, no ritmo das últimas 4 semanas.' } = {}) {
@@ -213,7 +237,7 @@ TELA.hoje = async (tela) => {
 const CARRINHO = { itens: new Map(), canal: 'balcao' };
 TELA.vender = async (tela) => {
   const loja = LOJA || EU.loja_id || BASE.lojas[0].id;
-  const vendas = await api(comLoja('/api/vendas'));
+  const vendas = (await api(comLoja('/api/vendas/lista'))).vendas.slice(0, 30);
   tela.innerHTML = titulo('Vender', `Baixa no estoque na hora, pelo lote que vence primeiro. ${LOJA || EU.papel !== 'dono' ? esc(nomeLoja(loja)) : 'Escolha a loja no topo para vender.'}`) + `
   <div class="grid">
     <section class="panel s7">
@@ -227,13 +251,14 @@ TELA.vender = async (tela) => {
     <section class="panel s5">
       <header><h2>Venda</h2><span class="meta">${esc(nomeLoja(loja))}</span></header>
       <table class="carrinho"><thead><tr><th>Produto</th><th class="n">Qtd</th><th class="n">Total</th></tr></thead><tbody id="itens"></tbody></table>
-      <div class="linha-form mt" id="cliente"><div class="field"><label for="cf">Telefone do cliente</label><input class="input" id="cf" inputmode="tel" placeholder="(37) 9..." autocomplete="off"></div><div class="field"><label for="cn">Nome</label><input class="input" id="cn" autocomplete="off"></div></div>
+      <div id="cliente" class="mt"><div class="linha-form"><div class="field"><label for="cf">Telefone do cliente</label><input class="input" id="cf" inputmode="tel" placeholder="(37) 9..." autocomplete="off"></div><div class="field"><label for="cn">Nome</label><input class="input" id="cn" autocomplete="off" placeholder="Digite para achar"></div></div>
+        <div class="sugestoes" id="sugCli" role="listbox" aria-label="Clientes achados"></div><p class="hint" id="dicaCli">Com telefone, o cliente entra em Clientes e recebe promoção. Sem telefone, a venda baixa o estoque mas não entra na base.</p></div>
       <div class="total-venda"><span class="cinza" id="qtdItens"></span><span class="valor" id="totalVenda">R$ 0,00</span></div>
       <p class="erro" id="erroVenda" role="alert"></p>
       <button type="button" class="btn primary grande" id="fechar" ${!LOJA && EU.papel === 'dono' ? 'disabled' : ''}>Fechar venda</button>
     </section>
-    <section class="panel s12"><header><h2>Vendas de hoje</h2><span class="meta">últimas 30</span></header><div class="table-wrap"><table><thead><tr><th>Hora</th><th>Loja</th><th>Canal</th><th>Pedido</th><th>Cliente</th><th class="n">Total</th><th></th></tr></thead><tbody id="vendasHoje">
-      ${vendas.map((v) => `<tr><td class="num">${v.criado_em.slice(11, 16)}</td><td>${esc(v.loja)}</td><td>${BASE.canais[v.canal]}</td><td class="num">${esc(v.ref || '–')}</td><td>${esc(v.cliente || (v.fone ? v.fone : '–'))}</td><td class="n">${v.cancelada_em ? `<s class="cinza">${brl(v.total_cent)}</s>` : brl(v.total_cent)}</td><td class="acao">${v.cancelada_em ? '<span class="pill">Cancelada</span>' : `<button type="button" class="btn ghost" data-cancelar="${v.id}">Cancelar</button>`}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Nenhuma venda hoje ainda.</div></td></tr>'}
+    <section class="panel s12"><header><h2>Vendas de hoje</h2><a class="card-link" href="#/vendas">Trocar, devolver ou achar uma venda antiga</a></header><div class="table-wrap"><table><thead><tr><th>Hora</th><th>Loja</th><th>Canal</th><th>Pedido</th><th>Cliente</th><th class="n">Total</th><th></th></tr></thead><tbody id="vendasHoje">
+      ${vendas.map((v) => `<tr><td class="num">${v.criado_em.slice(11, 16)}</td><td>${esc(v.loja)}</td><td>${BASE.canais[v.canal]}</td><td class="num">${esc(v.ref || '–')}</td><td>${esc(v.cliente || (v.fone ? v.fone : '–'))}</td><td class="n">${v.cancelada_em ? `<s class="cinza">${brl(v.total_cent)}</s>` : brl(v.total_cent)}</td><td class="acao">${v.cancelada_em ? '<span class="pill">Cancelada</span>' : `<button type="button" class="btn ghost" data-devolver="${v.id}">Devolver item</button> <button type="button" class="btn ghost" data-cancelar="${v.id}">Cancelar</button>`}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Nenhuma venda hoje ainda.</div></td></tr>'}
     </tbody></table></div></section>
   </div>`;
   const desenhar = () => {
@@ -259,11 +284,39 @@ TELA.vender = async (tela) => {
     $('#erroVenda').textContent = '';
     try {
       const r = await api('/api/vendas', { loja, canal: CARRINHO.canal, ref: $('#ref').value, fone: $('#cf').value, nome: $('#cn').value, itens: [...CARRINHO.itens].map(([produto_id, qtd]) => ({ produto_id, qtd })) });
-      CARRINHO.itens.clear(); avisar(`Venda fechada: ${brl(r.total_cent)}. O estoque já baixou.`); abrirTela();
+      const semCli = CARRINHO.canal === 'balcao' && !$('#cf').value.trim();
+      CARRINHO.itens.clear(); avisar(`Venda fechada: ${brl(r.total_cent)}. O estoque já baixou.${semCli ? ' Sem telefone, ela não entra em Clientes.' : ''}`); abrirTela();
     } catch (e) { $('#erroVenda').textContent = e.message; }
   };
-  $('#vendasHoje').addEventListener('click', async (e) => { const b = e.target.closest('[data-cancelar]'); if (!b || !confirm('Cancelar essa venda? O produto volta para o estoque.')) return; try { await api(`/api/vendas/${b.dataset.cancelar}/cancelar`, {}); avisar('Venda cancelada. O produto voltou para o estoque.'); abrirTela(); } catch (er) { avisar(er.message, true); } });
+  $('#vendasHoje').addEventListener('click', (e) => { const c = e.target.closest('[data-cancelar]'), d = e.target.closest('[data-devolver]'); if (!c && !d) return; const v = vendas.find((x) => x.id === Number((c || d).dataset.cancelar || (c || d).dataset.devolver)); (c ? acaoCancelar : acaoDevolver)(v, () => abrirTela()); });
+  // achar o cliente pelo nome ou telefone (cadastro rápido, como na M7: o que não achar vira cliente novo ao fechar)
+  const sug = async (e) => { const q = e.target.value.trim(); if (q.length < 2) { $('#sugCli').innerHTML = ''; return; } const L = await api('/api/clientes/achar?q=' + encodeURIComponent(q)).catch(() => []);
+    $('#sugCli').innerHTML = L.map((c) => `<button type="button" class="achado" data-cli="${c.fone}" data-n="${esc(c.nome)}"><span>${esc(c.nome || 'Sem nome')}</span><span class="p">(${c.fone.slice(0, 2)}) ${c.fone.slice(2, 7)}-${c.fone.slice(7)}${c.bairro ? ' · ' + esc(c.bairro) : ''}</span></button>`).join('') || (e.target.id === 'cn' ? '<p class="hint">Cliente novo: ponha o telefone para ele entrar na base.</p>' : ''); };
+  $('#cn').oninput = sug; $('#cf').oninput = sug;
+  $('#sugCli').onclick = (e) => { const b = e.target.closest('[data-cli]'); if (!b) return; $('#cf').value = b.dataset.cli; $('#cn').value = b.dataset.n; $('#sugCli').innerHTML = `<p class="hint pos">Cliente achado: ${esc(b.dataset.n)}.</p>`; };
   ajustarCanal(); achar(); desenhar(); $('#busca').focus();
+};
+
+/* ---------- vendas e devoluções: achar qualquer venda, cancelar ou devolver parte ---------- */
+TELA.vendas = async (tela) => {
+  const qs = new URLSearchParams(location.hash.split('?')[1] || ''), busca = qs.get('q') || '', dia = qs.get('dia') || BASE.hoje;
+  const V = await api(comLoja('/api/vendas/lista?' + new URLSearchParams(busca ? { busca } : { dia })));
+  const ativas = V.vendas.filter((v) => !v.cancelada_em), est = V.vendas.flatMap((v) => v.estornos);
+  const sub = busca ? `${nf.format(V.vendas.length)} ${V.vendas.length === 1 ? 'venda achada' : 'vendas achadas'} nos últimos 90 dias.`
+    : `${nf.format(ativas.length)} vendas, ${brl(ativas.reduce((s, v) => s + v.total_cent, 0))}.${est.length ? ` ${nf.format(est.length)} ${est.length === 1 ? 'estorno' : 'estornos'}: ${brl(est.reduce((s, e) => s + e.valor_cent, 0))}.` : ''}`;
+  tela.innerHTML = titulo('Vendas e devoluções', `${esc(nomeLoja(LOJA))} · ${busca ? '' : `${diaSemana(V.dia)}, ${dataBR(V.dia)}. `}${sub} Cancelar devolve tudo; devolver item devolve só o que voltou. Os dois pedem motivo e ficam no histórico.`,
+    `<label class="cinza" for="vdia">Dia</label><input class="input" type="date" id="vdia" value="${V.dia}" max="${BASE.hoje}">`) +
+    `<div class="filtros"><input class="input busca" id="vb" type="search" placeholder="Cliente, telefone, número do pedido do app ou #número da venda" aria-label="Buscar venda" value="${esc(busca)}">${busca ? '<a class="card-link" href="#/vendas">Limpar busca</a>' : ''}</div>
+    <div class="table-wrap"><table class="vendas-lista"><thead><tr><th>Venda</th><th>Quando</th><th>Loja e canal</th><th>Cliente</th><th>Itens</th><th class="n">Total</th><th></th></tr></thead><tbody>${V.vendas.map((v) => `<tr class="${v.cancelada_em ? 'cancelada' : ''}">
+      <td class="num">#${v.id}</td><td class="num">${dataBR(v.criado_em)} ${v.criado_em.slice(11, 16)}</td><td>${esc(v.loja)}<span class="sub">${BASE.canais[v.canal]}${v.ref ? ' · ' + esc(v.ref) : ''}</span></td>
+      <td>${v.cliente != null || v.fone ? `${esc(v.cliente || 'Sem nome')}<span class="sub num">(${v.fone.slice(0, 2)}) ${v.fone.slice(2, 7)}-${v.fone.slice(7)}</span>` : '<span class="cinza">sem cliente</span>'}</td>
+      <td>${v.itens.map((i) => `${nf.format(i.qtd)}× ${esc(i.nome)}`).join('<br>') || '<span class="cinza">nada (voltou tudo)</span>'}${v.estornos.map((e) => `<span class="estorno">${e.tipo === 'cancelamento' ? 'Cancelada' : 'Devolveu ' + e.itens.map((i) => `${nf.format(i.qtd)}× ${esc(i.nome)}`).join(', ')} em ${dataBR(e.criado_em)} ${e.criado_em.slice(11, 16)} por ${esc(e.usuario)} · ${brl(e.valor_cent)} · ${esc(e.motivo)}</span>`).join('')}</td>
+      <td class="n">${v.cancelada_em ? `<s class="cinza">${brl(v.estornos.reduce((s, e) => s + e.valor_cent, 0) || v.total_cent)}</s>` : brl(v.total_cent)}</td>
+      <td class="acao">${v.cancelada_em ? '<span class="pill">Cancelada</span>' : `<button type="button" class="btn ghost" data-devolver="${v.id}">Devolver item</button> <button type="button" class="btn ghost" data-cancelar="${v.id}">Cancelar</button>`}</td></tr>`).join('') || `<tr><td colspan="7"><div class="empty">${busca ? 'Nenhuma venda com essa busca nos últimos 90 dias.' : 'Nenhuma venda nesse dia.'}</div></td></tr>`}</tbody></table></div>`;
+  $('#vdia').onchange = (e) => { location.hash = '#/vendas?dia=' + e.target.value; };
+  let tb; $('#vb').oninput = (e) => { clearTimeout(tb); tb = setTimeout(() => { const q = e.target.value.trim(); location.hash = '#/vendas' + (q ? '?q=' + encodeURIComponent(q) : ''); }, 400); };
+  if (busca) { const i = $('#vb'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  tela.onclick = (e) => { const c = e.target.closest('[data-cancelar]'), d = e.target.closest('[data-devolver]'); if (!c && !d) return; const v = V.vendas.find((x) => x.id === Number((c || d).dataset.cancelar || (c || d).dataset.devolver)); (c ? acaoCancelar : acaoDevolver)(v, () => abrirTela()); };
 };
 
 /* ---------- estoque e compras ---------- */
@@ -349,7 +402,7 @@ TELA.caixa = async (tela) => {
     `<div class="grid">${C.lojas.map((l) => `<section class="panel ${C.lojas.length > 1 ? 's12' : 's12'}"><header><h2>${esc(l.loja)}</h2><p>${brl(l.canais.reduce((s, c) => s + c.sistema_cent, 0))} vendido · ${nf.format(l.canais.reduce((s, c) => s + c.pedidos, 0))} pedidos</p></header>
       <div class="table-wrap"><table><thead><tr><th>Canal</th><th class="n">Pedidos</th><th class="n">Sistema</th><th class="n">Entrou</th><th class="n">Diferença</th><th>Motivo</th><th></th></tr></thead><tbody>${l.canais.map((c) => c.fechado
         ? `<tr><td>${c.nome}</td><td class="n">${nf.format(c.pedidos)}</td><td class="n">${brl(c.fechado.sistemaNoFechamento_cent)}</td><td class="n">${brl(c.fechado.informado_cent)}</td><td class="n ${c.fechado.diferenca_cent < 0 ? 'neg' : c.fechado.diferenca_cent > 0 ? 'pos' : 'zero'}">${c.fechado.diferenca_cent ? sinal(c.fechado.diferenca_cent / 100, (v) => brl(v * 100)) : brl(0)}</td><td class="cinza">${esc(c.fechado.obs || '–')}</td><td class="acao"><span class="pill pos">Fechado</span></td></tr>`
-        : `<tr data-l="${l.loja_id}" data-c="${c.canal}"><td>${c.nome}</td><td class="n">${nf.format(c.pedidos)}</td><td class="n">${brl(c.sistema_cent)}</td><td class="n"><input class="input" name="inf" inputmode="decimal" aria-label="Quanto entrou no ${c.nome}" placeholder="0,00"></td><td class="n" data-dif>–</td><td><input class="input" name="obs" aria-label="Motivo da diferença" placeholder="Se deu diferença"></td><td class="acao"><button type="button" class="btn" data-fechar>Fechar</button></td></tr>`).join('')}</tbody></table></div></section>`).join('')}</div>`;
+        : `<tr data-l="${l.loja_id}" data-c="${c.canal}"><td>${c.nome}</td><td class="n">${nf.format(c.pedidos)}</td><td class="n">${brl(c.sistema_cent)}${c.estornado_cent ? `<span class="sub">${brl(c.vendido_cent)} vendido ${MENOS} ${brl(c.estornado_cent)} devolvido</span>` : ''}</td><td class="n"><input class="input" name="inf" inputmode="decimal" aria-label="Quanto entrou no ${c.nome}" placeholder="0,00"></td><td class="n" data-dif>–</td><td><input class="input" name="obs" aria-label="Motivo da diferença" placeholder="Se deu diferença"></td><td class="acao"><button type="button" class="btn" data-fechar>Fechar</button></td></tr>`).join('')}</tbody></table></div></section>`).join('')}</div>`;
   $('#dia').onchange = (e) => { location.hash = '#/caixa?dia=' + e.target.value; };
   $$('tr[data-c]', tela).forEach((tr) => {
     const c = C.lojas.find((l) => l.loja_id === Number(tr.dataset.l)).canais.find((x) => x.canal === tr.dataset.c);
@@ -410,14 +463,19 @@ TELA.precos = async (tela) => {
   const [M, P] = await Promise.all([api('/api/margens'), api('/api/promocoes')]);
   const subiu = M.filter((m) => m.subiu), perda = subiu.reduce((s, m) => s + m.perdaSemana_cent, 0);
   tela.innerHTML = titulo('Preços e margem', subiu.length ? `${subiu.length} ${subiu.length === 1 ? 'produto teve' : 'produtos tiveram'} o custo aumentado sem o preço acompanhar: <b>${brl0(perda)}</b> a menos de margem por semana, no volume de hoje.` : 'Todos os preços acompanharam o custo.') +
-    `<div class="filtros"><input class="input busca" id="pb" placeholder="Buscar produto" aria-label="Buscar produto"><label class="cinza"><input type="checkbox" id="ps" ${subiu.length ? 'checked' : ''}> Só custo que subiu</label><span class="conta" id="pc"></span></div>
+    `<section class="panel explica"><header><h2>Como a margem é calculada</h2></header><div class="explica-corpo">
+      <p class="formula"><b>Margem</b> = (preço de venda ${MENOS} custo da última nota) ÷ preço de venda</p>
+      <p>${(() => { const ex = M.find((m) => m.subiu) || M[0]; if (!ex) return ''; return `Exemplo: ${esc(ex.nome)} sai a ${brl(ex.preco_cent)} e a última nota veio a ${brl(ex.custo_cent)}. Sobram ${brl(ex.preco_cent - ex.custo_cent)} em cada um, que são ${pct(ex.margem)} do preço.${ex.subiu ? ` Há 30 dias o custo era ${brl(ex.custoAntes_cent)}, a margem era ${pct(ex.margemAntes)} e o preço não mudou.` : ''}`; })()}</p>
+      <p>O <b>custo</b> muda sozinho quando entra nota nova em Estoque e compras. "Custo subiu, preço não" é quando a nota veio mais cara (mais de 2%) e o preço ficou igual. A perda por semana é a diferença do custo vezes o que vende por semana.</p>
+      <p>Esta margem é a da prateleira, igual nos três canais. No Zé e no iFood ainda sai a taxa do app (${nf1.format(BASE.taxas.ze)}% e ${nf1.format(BASE.taxas.ifood)}% hoje), que aparece embaixo de cada margem e já está descontada em Faturamento e lucro.</p></div></section>
+    <div class="filtros"><input class="input busca" id="pb" placeholder="Buscar produto" aria-label="Buscar produto"><label class="cinza"><input type="checkbox" id="ps" ${subiu.length ? 'checked' : ''}> Só custo que subiu</label><span class="conta" id="pc"></span></div>
     <div class="table-wrap"><table><thead><tr><th>Produto</th><th class="n">Custo há 30 dias</th><th class="n">Custo hoje</th><th class="n">Preço</th><th class="n">Margem</th><th class="n">Vende por semana</th><th></th></tr></thead><tbody id="ptb"></tbody></table></div>
     <section class="panel mt"><header><h2>Promoções ligadas</h2></header><div class="table-wrap"><table><thead><tr><th>Produto</th><th>Onde</th><th class="n">Normal</th><th class="n">Promoção</th><th>Até</th><th>Motivo</th><th></th></tr></thead><tbody>${P.map((p) => `<tr><td>${esc(p.nome)}</td><td>${esc(p.loja || 'As 3 lojas')}</td><td class="n">${brl(p.normal_cent)}</td><td class="n">${brl(p.preco_cent)}</td><td class="num">${dataBR(p.fim)}</td><td class="cinza">${esc(p.motivo || '–')}</td><td class="acao"><button type="button" class="btn ghost" data-enc="${p.id}">Encerrar</button></td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Nenhuma promoção ligada.</div></td></tr>'}</tbody></table></div></section>`;
   const desenhar = () => {
     const q = $('#pb').value.trim().toLowerCase(), so = $('#ps').checked;
     const L = M.filter((m) => (!so || m.subiu) && (!q || m.nome.toLowerCase().includes(q)));
     $('#pc').textContent = `${L.length} ${L.length === 1 ? 'produto' : 'produtos'}`;
-    $('#ptb').innerHTML = L.map((m) => { const sug = Math.ceil((m.custo_cent / (1 - m.margemAntes)) / 10) * 10 - 1; return `<tr><td>${esc(m.nome)}<span class="sub">${esc(m.categoria)}</span></td><td class="n">${brl(m.custoAntes_cent)}</td><td class="n ${m.subiu ? 'neg' : ''}">${brl(m.custo_cent)}</td><td class="n">${brl(m.preco_cent)}</td><td class="n">${m.subiu ? `<span class="cinza">${pct(m.margemAntes)} →</span> <b class="neg">${pct(m.margem)}</b>` : pct(m.margem)}</td><td class="n">${nf.format(m.semana)}</td><td class="acao"><button type="button" class="btn ${m.subiu ? '' : 'ghost'}" data-preco="${m.produto_id}" data-sug="${m.subiu ? sug : m.preco_cent}">Mudar preço</button></td></tr>`; }).join('') || '<tr><td colspan="7"><div class="empty">Nada com esse filtro.</div></td></tr>';
+    $('#ptb').innerHTML = L.map((m) => { const sug = Math.ceil((m.custo_cent / (1 - m.margemAntes)) / 10) * 10 - 1; return `<tr><td>${esc(m.nome)}<span class="sub">${esc(m.categoria)}</span></td><td class="n">${brl(m.custoAntes_cent)}</td><td class="n ${m.subiu ? 'neg' : ''}">${brl(m.custo_cent)}</td><td class="n">${brl(m.preco_cent)}</td><td class="n">${m.subiu ? `<span class="cinza">${pct(m.margemAntes)} →</span> <b class="neg">${pct(m.margem)}</b>` : pct(m.margem)}<span class="sub">Zé ${pct(m.margem - BASE.taxas.ze / 100)} · iFood ${pct(m.margem - BASE.taxas.ifood / 100)}</span></td><td class="n">${nf.format(m.semana)}</td><td class="acao"><button type="button" class="btn ${m.subiu ? '' : 'ghost'}" data-preco="${m.produto_id}" data-sug="${m.subiu ? sug : m.preco_cent}">Mudar preço</button></td></tr>`; }).join('') || '<tr><td colspan="7"><div class="empty">Nada com esse filtro.</div></td></tr>';
   };
   $('#pb').oninput = desenhar; $('#ps').onchange = desenhar; desenhar();
   tela.onclick = async (e) => {
@@ -476,16 +534,21 @@ TELA.clientes = async (tela) => {
   const qs = new URLSearchParams(location.hash.split('?')[1] || ''), g = qs.get('g') || 'risco';
   const C = await api(comLoja('/api/crm'));
   const G = Object.fromEntries(C.grupos.map((x) => [x.grupo, x]));
-  const lista = C.clientes.filter((c) => g === 'todos' || c.grupo === g);
+  const busca = (qs.get('q') || '').trim(), qn = busca.toLowerCase(), qd = busca.replace(/\D/g, '');
+  const casa = (c) => !busca || (c.nome || '').toLowerCase().includes(qn) || (qd.length >= 3 && c.fone.includes(qd)) || (c.bairro || '').toLowerCase().includes(qn);
+  const lista = C.clientes.filter((c) => (busca || g === 'todos' || c.grupo === g) && casa(c));
   const r = G.risco || { clientes: 0, gasto90: 0 };
   tela.innerHTML = titulo('Clientes', `${nf.format(C.ativos)} compraram nos últimos 30 dias. <b>${nf.format(r.clientes)}</b> que compravam sempre estão sumindo: gastaram ${brl0(r.gasto90)} nos últimos 90 dias.`) + `
     <div class="kpis"><div class="kpi"><p class="kpi-label">Na base</p><p class="kpi-value num">${nf.format(C.total)}</p><p class="delta">com telefone, do balcão e do WhatsApp</p></div><div class="kpi"><p class="kpi-label">Ativos</p><p class="kpi-value num">${nf.format(C.ativos)}</p><p class="delta">compraram em 30 dias</p></div><div class="kpi"><p class="kpi-label">Ticket médio</p><p class="kpi-value num">${brl(C.ticket)}</p><p class="delta">dos clientes da base</p></div><div class="kpi"><p class="kpi-label">Voltam a cada</p><p class="kpi-value num">${C.intervalo ? nf.format(Math.round(C.intervalo)) + ' <small>dias</small>' : '–'}</p><p class="delta">quem comprou 2 vezes ou mais</p></div><div class="kpi"><p class="kpi-label">Parte do faturamento</p><p class="kpi-value num">${pct(C.parteDaBase)}</p><p class="delta">vem de cliente identificado</p></div></div>
-    <div class="tabs mt" role="tablist">${[...Object.keys(GRUPOS), 'todos'].map((k) => `<button type="button" role="tab" data-g="${k}" aria-selected="${k === g}">${k === 'todos' ? 'Todos' : GRUPOS[k][0]} <span class="cinza num">${nf.format(k === 'todos' ? C.clientes.length : G[k]?.clientes || 0)}</span></button>`).join('')}</div>
-    <div class="grid"><section class="panel s8"><header><div><h2>${g === 'todos' ? 'Todos os clientes' : GRUPOS[g][0]}</h2><p>${g === 'todos' ? 'Do que mais gastou para o que menos gastou em 90 dias' : GRUPOS[g][1]}</p></div><span class="meta num">${nf.format(lista.length)} clientes · ${brl0(lista.reduce((s, c) => s + c.gasto90, 0))} em 90 dias</span></header>
+    <div class="filtros mt"><input class="input busca" id="cb" type="search" placeholder="Buscar cliente pelo nome, telefone ou bairro" aria-label="Buscar cliente" value="${esc(busca)}">${busca ? `<span class="conta">${nf.format(lista.length)} ${lista.length === 1 ? 'cliente achado' : 'clientes achados'} em todos os grupos</span>` : ''}</div>
+    <div class="tabs" role="tablist">${[...Object.keys(GRUPOS), 'todos'].map((k) => `<button type="button" role="tab" data-g="${k}" aria-selected="${k === g && !busca}">${k === 'todos' ? 'Todos' : GRUPOS[k][0]} <span class="cinza num">${nf.format(k === 'todos' ? C.clientes.length : G[k]?.clientes || 0)}</span></button>`).join('')}</div>
+    <div class="grid"><section class="panel s8"><header><div><h2>${busca ? `Busca: ${esc(busca)}` : g === 'todos' ? 'Todos os clientes' : GRUPOS[g][0]}</h2><p>${busca ? 'Em todos os grupos' : g === 'todos' ? 'Do que mais gastou para o que menos gastou em 90 dias' : GRUPOS[g][1]}</p></div><span class="meta num">${nf.format(lista.length)} clientes · ${brl0(lista.reduce((s, c) => s + c.gasto90, 0))} em 90 dias</span></header>
       <div class="table-wrap"><table><thead><tr><th>Cliente</th><th>Bairro</th><th class="n">Última compra</th><th class="n">Pedidos em 90 dias</th><th class="n">Gasto em 90 dias</th><th></th></tr></thead><tbody>${lista.slice(0, 40).map((c) => `<tr><td><button type="button" class="nome-cli" data-ficha="${c.id}">${esc(c.nome || 'Sem nome')}</button>${c.vip ? ' <span class="pill pos">Top 10%</span>' : ''}<span class="sub num">(${c.fone.slice(0, 2)}) ${c.fone.slice(2, 7)}-${c.fone.slice(7)} · ${esc(c.loja || '')}</span></td><td>${esc(c.bairro || '–')}</td><td class="n">${c.dias == null ? '–' : c.dias === 0 ? 'hoje' : `há ${c.dias} ${c.dias === 1 ? 'dia' : 'dias'}`}</td><td class="n">${nf.format(c.pedidos90)}</td><td class="n">${c.gasto90 ? brl(c.gasto90) : '<span class="zero">R$ 0,00</span>'}</td><td class="acao">${c.aceita_promo ? `<a class="card-link" data-wa="${c.fone}" data-nome="${esc((c.nome || '').split(' ')[0])}" data-loja="${esc(c.loja || '')}" href="#" target="_blank" rel="noopener">WhatsApp</a>` : '<span class="cinza">não quer promoção</span>'}</td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">Ninguém neste grupo.</div></td></tr>'}</tbody></table></div>${lista.length > 40 ? `<p class="rodape"><span>Mostrando 40 de ${nf.format(lista.length)}</span></p>` : ''}</section>
     <section class="panel s4"><header><h2>Mensagem para este grupo</h2></header><div class="field"><label for="msg">Texto ({nome} e {loja} se completam sozinhos)</label><textarea class="input" id="msg" rows="6">${esc(TEXTOS_GRUPO[g] || TEXTOS_GRUPO.ocasionais)}</textarea><p class="hint">Cada clique em WhatsApp abre a conversa com o texto pronto, um cliente por vez. Nada sai sozinho.</p></div>
       <p class="lead mt">O Zé Delivery e o iFood não passam o telefone do cliente para a loja. A base cresce no balcão e no WhatsApp: cada venda com telefone entra aqui e cai no grupo certo sozinha.</p></section></div>`;
   $$('.tabs [data-g]', tela).forEach((b) => { b.onclick = () => { location.hash = '#/clientes?g=' + b.dataset.g; }; });
+  let tb; $('#cb').oninput = (e) => { clearTimeout(tb); tb = setTimeout(() => { const v = e.target.value.trim(); location.hash = '#/clientes?' + new URLSearchParams(v ? { g, q: v } : { g }); }, 350); };
+  if (busca) { const i = $('#cb'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   const ligar = () => $$('[data-wa]', tela).forEach((a) => { a.href = `https://wa.me/55${a.dataset.wa}?text=${encodeURIComponent($('#msg').value.replaceAll('{nome}', a.dataset.nome || '').replaceAll('{loja}', a.dataset.loja || 'loja'))}`; });
   $('#msg').oninput = ligar; ligar();
   tela.onclick = async (e) => {

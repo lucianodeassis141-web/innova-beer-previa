@@ -32,6 +32,12 @@ create table if not exists venda_itens (
   qtd integer not null check (qtd > 0), preco_cent integer not null, custo_cent integer not null, promo_id integer
 );
 create index if not exists vi_prod on venda_itens(produto_id, venda_id);
+create table if not exists estornos (
+  id integer primary key, venda_id integer not null references vendas(id), loja_id integer not null references lojas(id), canal text not null,
+  tipo text not null check (tipo in ('cancelamento','devolucao')), valor_cent integer not null, custo_cent integer not null,
+  itens text not null, motivo text not null, usuario text not null, criado_em text not null
+);
+create index if not exists estornos_dia on estornos(criado_em, loja_id);
 create table if not exists consumos (ref text not null, lote_id integer not null references lotes(id), qtd integer not null);
 create index if not exists consumos_ref on consumos(ref);
 create table if not exists movimentos (

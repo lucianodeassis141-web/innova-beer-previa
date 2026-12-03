@@ -135,18 +135,95 @@ export function criarGiro(b, agoraFn = () => new Date()) {
       return { id, total_cent: total };
     });
   }
-  function cancelarVenda(id, u) {
+  // Cancelar a venda inteira: todo o produto volta para o lote de onde saiu e o valor sai do caixa.
+  // Venda de hoje some do caixa de hoje; venda de outro dia entra como estorno no caixa do dia em que foi cancelada.
+  const motivoDe = (m) => { const s = String(m ?? '').trim().slice(0, 160); if (!s) throw new Erro('Escreva o motivo.'); return s; };
+  const itensDaVenda = (id) => b.todos('select i.rowid rid, i.*, p.nome from venda_itens i join produtos p on p.id = i.produto_id where i.venda_id = ? order by i.rowid', id);
+  function cancelarVenda(id, u, motivo) {
+    const m = motivoDe(motivo);
     return b.tx(() => {
       const v = b.um('select * from vendas where id = ?', Number(id));
       if (!v) throw new Erro('Venda não encontrada.', 404);
       if (v.cancelada_em) throw new Erro('Essa venda já foi cancelada.', 409);
       for (const c of b.todos('select c.*, l.produto_id from consumos c join lotes l on l.id = c.lote_id where c.ref = ?', 'venda:' + v.id)) {
         b.faz('update lotes set qtd = qtd + ? where id = ?', c.qtd, c.lote_id);
-        mov(v.loja_id, c.produto_id, 'cancelamento', c.qtd, produto(c.produto_id).custo_cent, null, 'venda:' + v.id, u);
+        mov(v.loja_id, c.produto_id, 'cancelamento', c.qtd, produto(c.produto_id).custo_cent, m, 'venda:' + v.id, u);
       }
+      b.faz("delete from consumos where ref = ?", 'venda:' + v.id);
+      const itens = itensDaVenda(v.id).map((i) => ({ produto_id: i.produto_id, nome: i.nome, qtd: i.qtd, preco_cent: i.preco_cent }));
+      b.faz('insert into estornos (venda_id, loja_id, canal, tipo, valor_cent, custo_cent, itens, motivo, usuario, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', v.id, v.loja_id, v.canal, 'cancelamento', v.total_cent, v.custo_cent, JSON.stringify(itens), m, u, t());
       b.faz('update vendas set cancelada_em = ?, cancelada_por = ? where id = ?', t(), u, v.id);
-      return { ok: true };
+      return { ok: true, valor_cent: v.total_cent, itens: itens.reduce((s, i) => s + i.qtd, 0) };
     });
+  }
+  // Troca ou devolução de parte da compra: só os itens escolhidos voltam para o estoque, e só o valor deles sai do caixa.
+  // Devolveu tudo, a venda fica como cancelada.
+  function devolver(id, { itens, motivo }, u) {
+    const m = motivoDe(motivo);
+    if (!Array.isArray(itens) || !itens.some((i) => Number(i.qtd) > 0)) throw new Erro('Escolha o que voltou e quantos.');
+    return b.tx(() => {
+      const v = b.um('select * from vendas where id = ?', Number(id));
+      if (!v) throw new Erro('Venda não encontrada.', 404);
+      if (v.cancelada_em) throw new Erro('Essa venda já foi cancelada.', 409);
+      const linhas = itensDaVenda(v.id);
+      let valor = 0, custo = 0; const saiu = [];
+      for (const it of itens) {
+        let q = inteiro(it.qtd, 'Quantidade inválida.'); if (!q) continue; if (q < 0) throw new Erro('Quantidade inválida.');
+        const minhas = linhas.filter((l) => l.produto_id === Number(it.produto_id) && l.qtd > 0);
+        const tem = minhas.reduce((s, l) => s + l.qtd, 0);
+        if (!minhas.length) throw new Erro('Esse produto não está nessa venda.');
+        if (q > tem) throw new Erro(`${minhas[0].nome}: a venda tem ${tem} e voltaram ${q}.`);
+        saiu.push({ produto_id: minhas[0].produto_id, nome: minhas[0].nome, qtd: q, preco_cent: minhas[0].preco_cent });
+        for (const l of minhas) {
+          if (!q) break;
+          const x = Math.min(q, l.qtd); q -= x; l.qtd -= x; valor += x * l.preco_cent; custo += x * l.custo_cent;
+          if (l.qtd) b.faz('update venda_itens set qtd = ? where rowid = ?', l.qtd, l.rid); else b.faz('delete from venda_itens where rowid = ?', l.rid);
+        }
+        // volta para o lote de onde saiu por último
+        let falta = saiu.at(-1).qtd;
+        for (const c of b.todos('select c.rowid rid, c.* from consumos c join lotes l on l.id = c.lote_id where c.ref = ? and l.produto_id = ? order by c.rowid desc', 'venda:' + v.id, saiu.at(-1).produto_id)) {
+          if (!falta) break;
+          const x = Math.min(falta, c.qtd); falta -= x;
+          b.faz('update lotes set qtd = qtd + ? where id = ?', x, c.lote_id);
+          if (x === c.qtd) b.faz('delete from consumos where rowid = ?', c.rid); else b.faz('update consumos set qtd = qtd - ? where rowid = ?', x, c.rid);
+        }
+        mov(v.loja_id, saiu.at(-1).produto_id, 'devolução', saiu.at(-1).qtd, produto(saiu.at(-1).produto_id).custo_cent, m, 'venda:' + v.id, u);
+      }
+      const total = v.total_cent - valor, taxa = v.total_cent ? Math.round(v.taxa_cent * total / v.total_cent) : 0;
+      b.faz('update vendas set total_cent = ?, custo_cent = ?, taxa_cent = ? where id = ?', total, v.custo_cent - custo, taxa, v.id);
+      b.faz('insert into estornos (venda_id, loja_id, canal, tipo, valor_cent, custo_cent, itens, motivo, usuario, criado_em) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', v.id, v.loja_id, v.canal, 'devolucao', valor, custo, JSON.stringify(saiu), m, u, t());
+      const sobrou = b.um('select count(*) n from venda_itens where venda_id = ?', v.id).n;
+      if (!sobrou) b.faz('update vendas set cancelada_em = ?, cancelada_por = ? where id = ?', t(), u, v.id);
+      return { ok: true, valor_cent: valor, total_cent: total, cancelada: !sobrou };
+    });
+  }
+  // Vendas para achar e mexer: do dia, ou pela busca (cliente, telefone, número do pedido do app ou #número da venda) nos últimos 90 dias.
+  function listarVendas({ loja: lojaId, dia, busca } = {}) {
+    const q = String(busca ?? '').trim().slice(0, 40);
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(dia || '') ? dia : hoje();
+    const p = [], w = [];
+    if (q) {
+      w.push('v.criado_em >= ?'); p.push(iso(somarDias(inicioDoDia(agora()), -90)));
+      const n = /^#?(\d{1,7})$/.exec(q), dig = q.replace(/\D/g, '');
+      const ors = ['c.nome like ?', 'v.ref like ?']; p.push(`%${q}%`, `%${q}%`);
+      if (dig.length >= 4) { ors.push('c.fone like ?'); p.push(`%${dig}%`); }
+      if (n) { ors.push('v.id = ?'); p.push(Number(n[1])); }
+      w.push('(' + ors.join(' or ') + ')');
+    } else { w.push('v.criado_em >= ? and v.criado_em < ?'); p.push(d + ' 00:00:00', iso(somarDias(dataLocal(d), 1))); }
+    if (lojaId) { w.push('v.loja_id = ?'); p.push(Number(lojaId)); }
+    const vs = b.todos(`select v.*, l.nome loja, c.nome cliente, c.fone from vendas v join lojas l on l.id = v.loja_id left join clientes c on c.id = v.cliente_id
+      where ${w.join(' and ')} order by v.criado_em desc, v.id desc limit 80`, ...p);
+    for (const v of vs) {
+      v.itens = itensDaVenda(v.id).map((i) => ({ produto_id: i.produto_id, nome: i.nome, qtd: i.qtd, preco_cent: i.preco_cent }));
+      v.estornos = b.todos('select tipo, valor_cent, itens, motivo, usuario, criado_em from estornos where venda_id = ? order by id', v.id).map((e) => ({ ...e, itens: JSON.parse(e.itens) }));
+    }
+    return { dia: d, busca: q, vendas: vs };
+  }
+  // Achar cliente na hora de vender (pelo nome ou pelo telefone)
+  function acharClientes(busca) {
+    const q = String(busca ?? '').trim().slice(0, 40); if (q.length < 2) return [];
+    const dig = q.replace(/\D/g, '');
+    return b.todos(`select id, nome, fone, bairro from clientes where nome like ? ${dig.length >= 3 ? 'or fone like ?' : ''} order by nome limit 8`, `%${q}%`, ...(dig.length >= 3 ? [`%${dig}%`] : []));
   }
 
   /* ---------- compra (entrada de nota) ---------- */
@@ -305,8 +382,11 @@ export function criarGiro(b, agoraFn = () => new Date()) {
     const ls = lojaId ? [loja(lojaId)] : lojas();
     return { dia: d, lojas: ls.map((l) => ({ loja_id: l.id, loja: l.nome, canais: Object.keys(CANAIS).map((c) => {
       const s = b.um('select count(*) n, coalesce(sum(total_cent), 0) v from vendas where loja_id = ? and canal = ? and cancelada_em is null and criado_em >= ? and criado_em < ?', l.id, c, d + ' 00:00:00', ate);
+      // cancelamento e devolução feitos neste dia de venda de outro dia: o dinheiro saiu hoje
+      const e = b.um(`select count(*) n, coalesce(sum(e.valor_cent), 0) v from estornos e join vendas v on v.id = e.venda_id
+        where e.loja_id = ? and e.canal = ? and e.criado_em >= ? and e.criado_em < ? and v.criado_em < ?`, l.id, c, d + ' 00:00:00', ate, d + ' 00:00:00');
       const f = b.um('select * from caixas where loja_id = ? and dia = ? and canal = ?', l.id, d, c);
-      return { canal: c, nome: CANAIS[c], pedidos: s.n, sistema_cent: s.v, fechado: f ? { informado_cent: f.informado_cent, diferenca_cent: f.informado_cent - f.sistema_cent, sistemaNoFechamento_cent: f.sistema_cent, obs: f.obs, usuario: f.usuario, em: f.fechado_em } : null };
+      return { canal: c, nome: CANAIS[c], pedidos: s.n, vendido_cent: s.v, estornos: e.n, estornado_cent: e.v, sistema_cent: s.v - e.v, fechado: f ? { informado_cent: f.informado_cent, diferenca_cent: f.informado_cent - f.sistema_cent, sistemaNoFechamento_cent: f.sistema_cent, obs: f.obs, usuario: f.usuario, em: f.fechado_em } : null };
     }) })) };
   }
   function fecharCaixa({ loja: lojaId, dia, canal, informado, obs }, u) {
@@ -504,6 +584,6 @@ export function criarGiro(b, agoraFn = () => new Date()) {
     return { dias: d, medida, bairros, pontos, semEndereco, lojas: lojas().map((l) => ({ id: l.id, nome: l.nome, lat: l.lat, lon: l.lon })) };
   }
 
-  return { financeiro, ajustes, gravarAjustes, crm, ficha, mapa, taxas, agora, t, hoje, cfg, lojas, produtos, loja, produto, saldo, vender, cancelarVenda, comprar, transferir, quebrar, promover, encerrarPromo, mudarPreco, mudarMinimo,
+  return { financeiro, ajustes, gravarAjustes, crm, ficha, mapa, taxas, agora, t, hoje, cfg, lojas, produtos, loja, produto, saldo, vender, cancelarVenda, devolver, listarVendas, acharClientes, comprar, transferir, quebrar, promover, encerrarPromo, mudarPreco, mudarMinimo,
     estoque, validade, margens, hojeResumo: hoje_, caixa, fecharCaixa, abrirInventario, inventario, contar, fecharInventario, quebras, clientes, relatorio, precoAgora, promoAtiva };
 }
