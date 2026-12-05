@@ -8,6 +8,15 @@ const b = abrir(SQL);
 semear(b);
 const { R, quem, soDono, Erro } = criarRotas({ banco: b, nome: 'Giro', demo: true });
 
+// Os dados de exemplo vão só até a hora em que a página abriu. Aba aberta de um dia para o outro (ou esquecida por horas,
+// computador que dormiu) monta tudo de novo, para hoje ter venda (04/12: a tela mostrava R$ 0 numa aba aberta na véspera).
+// O login fica guardado na aba, então recarregar não pede a senha de novo.
+const montadaEm = Date.now(), diaMontado = new Date().toDateString();
+const virouODia = () => new Date().toDateString() !== diaMontado;
+const velha = () => virouODia() || Date.now() - montadaEm > 2 * 3600e3;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && velha()) location.reload(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted && velha()) location.reload(); });
+
 // sessão: o "cookie" vive na memória; quem já entrou nesta aba volta logado depois de recarregar
 let cookie = '';
 try { const l = sessionStorage.getItem('giro-login'); const u = l && b.um('select id from usuarios where login = ? and ativo = 1', l);
@@ -42,6 +51,7 @@ async function atender(metodo, url, dados) {
 const fetchOriginal = window.fetch.bind(window);
 window.fetch = async (alvo, op = {}) => {
   if (typeof alvo !== 'string' || !alvo.startsWith('/api/')) return fetchOriginal(alvo, op);
+  if (virouODia()) { location.reload(); return new Promise(() => {}); }
   const metodo = (op.method || 'GET').toUpperCase();
   let dados = {}; if (op.body) { try { dados = JSON.parse(op.body); } catch { dados = {}; } }
   const x = await atender(metodo, alvo, dados);

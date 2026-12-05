@@ -361,19 +361,45 @@ export function criarGiro(b, agoraFn = () => new Date()) {
     const f = lojaId ? ' and loja_id = ' + Number(lojaId) : '';
     return b.um(`select count(*) pedidos, coalesce(sum(total_cent), 0) total, coalesce(sum(custo_cent), 0) custo from vendas where cancelada_em is null and criado_em >= ? and criado_em < ?${f}`, de, ate);
   }
-  function hoje_() {
-    const a = agora(), d0 = inicioDoDia(a), sem = somarDias(a, -7), s0 = inicioDoDia(sem);
-    const horaAgora = a.getHours();
+  // Vendas do painel do dono num dia ou num período (de e até em 'AAAA-MM-DD'; sem nada, hoje). Filtro de data pedido pelo Luciano em 04/12.
+  // Um dia: hora a hora, contra o mesmo dia da semana anterior (hoje: até a mesma hora).
+  // Período: dia a dia, contra o período anterior do mesmo tamanho; mês começado no dia 1, contra os mesmos dias do mês passado.
+  // Período que termina hoje compara até a mesma hora; o gráfico do anterior mostra os dias inteiros.
+  function hoje_(deTxt, ateTxt) {
+    const a = agora(), hj = inicioDoDia(a), valida = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(dataLocal(s));
+    let ate = valida(ateTxt) ? dataLocal(ateTxt) : hj, de = valida(deTxt) ? dataLocal(deTxt) : ate;
+    if (ate > hj) ate = hj; if (de > hj) de = hj; if (de > ate) [de, ate] = [ate, de];
+    if (diasEntre(de, ate) > 365) de = somarDias(ate, -365);
+    const n = diasEntre(de, ate) + 1, ehHoje = diaDe(ate) === diaDe(hj);
+    const mes = n > 1 && de.getDate() === 1 && de.getMonth() === ate.getMonth() && de.getFullYear() === ate.getFullYear();
+    const voltar = (d) => {
+      if (n === 1) return somarDias(d, -7);
+      if (!mes) return somarDias(d, -n);
+      const x = new Date(d), dia = x.getDate(); x.setDate(1); x.setMonth(x.getMonth() - 1);
+      x.setDate(Math.min(dia, new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate())); return x;
+    };
+    const fim = ehHoje ? a : somarDias(ate, 1), dA = voltar(de), fA = voltar(fim), fACheio = voltar(somarDias(ate, 1));
+    const dias = Array.from({ length: n }, (_, i) => somarDias(de, i)), horaAte = ehHoje ? a.getHours() : 23;
     const porLoja = [null, ...lojas().map((l) => l.id)].map((id) => {
-      const h = totais(iso(d0), iso(a), id), p = totais(iso(s0), iso(sem), id);
+      const f = id ? ' and loja_id = ' + Number(id) : '';
+      const atual = totais(iso(de), iso(fim), id), comparado = totais(iso(dA), iso(fA), id);
       const serie = [], antes = [];
-      let s1 = 0, s2 = 0;
-      const hr = (dia, ate) => { const m = new Array(24).fill(0); for (const r of b.todos(`select cast(substr(criado_em, 12, 2) as integer) h, sum(total_cent) v from vendas where cancelada_em is null and criado_em >= ? and criado_em < ? ${id ? 'and loja_id = ' + id : ''} group by h`, iso(dia), iso(ate))) m[r.h] = r.v; return m; };
-      const H = hr(d0, a), P = hr(s0, somarDias(d0, -6));
-      for (let i = 9; i <= 23; i++) { s1 += H[i] || 0; s2 += P[i] || 0; serie.push(i <= horaAgora ? s1 : null); antes.push(s2); }
-      return { loja_id: id, loja: id ? loja(id).nome : 'As 3 lojas', hoje: h, semanaPassada: p, serie, antes };
+      if (n === 1) {
+        // acumulado do dia; o que vendeu antes das 9h entra no primeiro ponto
+        const hr = (ini, ate_) => { const m = new Array(24).fill(0); for (const r of b.todos(`select cast(substr(criado_em, 12, 2) as integer) h, sum(total_cent) v from vendas where cancelada_em is null and criado_em >= ? and criado_em < ?${f} group by h`, iso(ini), iso(ate_))) m[r.h] = r.v; return m; };
+        const H = hr(de, fim), P = hr(dA, fACheio);
+        let s1 = H.slice(0, 9).reduce((s, v) => s + v, 0), s2 = P.slice(0, 9).reduce((s, v) => s + v, 0);
+        for (let i = 9; i <= 23; i++) { s1 += H[i]; s2 += P[i]; serie.push(i <= horaAte ? s1 : null); antes.push(s2); }
+      } else {
+        const porDia = (ini, ate_) => new Map(b.todos(`select substr(criado_em, 1, 10) d, sum(total_cent) v from vendas where cancelada_em is null and criado_em >= ? and criado_em < ?${f} group by d`, iso(ini), iso(ate_)).map((r) => [r.d, r.v]));
+        const A = porDia(de, fim), P = porDia(dA, fACheio);
+        for (const d of dias) { serie.push(A.get(diaDe(d)) || 0); antes.push(P.get(diaDe(voltar(d))) || 0); }
+      }
+      return { loja_id: id, loja: id ? loja(id).nome : 'As 3 lojas', atual, comparado, serie, antes };
     });
-    return { agora: t(), hora: horaAgora, horas: Array.from({ length: 15 }, (_, i) => `${p2(i + 9)}h`), porLoja };
+    return { agora: t(), hora: a.getHours(), de: diaDe(de), ate: diaDe(ate), dias: n, hoje: ehHoje, mes, modo: n === 1 ? 'hora' : 'dia',
+      comparadoDe: diaDe(dA), comparadoAte: diaDe(somarDias(fACheio, -1)),
+      rotulos: n === 1 ? Array.from({ length: 15 }, (_, i) => `${p2(i + 9)}h`) : dias.map((d) => `${p2(d.getDate())}/${p2(d.getMonth() + 1)}`), porLoja };
   }
 
   /* ---------- caixa ---------- */

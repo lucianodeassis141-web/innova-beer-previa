@@ -75,9 +75,9 @@ export function criarRotas({ banco, agora, nome = 'Giro', demo = true } = {}) {
     lojas: G.lojas(), canais: CANAIS, canaisPedido: NOME_CANAL_PEDIDO, bairros: BAIRROS.map((x) => x.nome).sort((x, z) => x.localeCompare(z, 'pt-BR')), motivos: MOTIVOS_QUEBRA, taxas: G.taxas(), regras: G.cfg(), hoje: G.hoje(), agora: G.t(),
     produtos: G.produtos().map((p) => { const pr = G.precoAgora(p, u.loja_id || G.lojas()[0].id); return { ...p, preco_agora: pr.preco, promo: !!pr.promo }; }),
   }));
-  rota('GET', '/api/hoje', 'dono', ({ u }) => {
+  rota('GET', '/api/hoje', 'dono', ({ u, s }) => {
     const val = G.validade(), est = G.estoque(), cx = G.caixa(diaAntes()), mg = G.margens().filter((m) => m.subiu).sort((a, z) => z.perdaSemana_cent - a.perdaSemana_cent), qb = G.quebras(30);
-    return { resumo: G.hojeResumo(), validade: { emRisco_cent: val.emRisco_cent, lotes: val.lotes.filter((l) => l.risco !== 'ok').slice(0, 6), total: val.lotes.filter((l) => l.risco !== 'ok').length },
+    return { resumo: G.hojeResumo(s.get('de'), s.get('ate')), validade: { emRisco_cent: val.emRisco_cent, lotes: val.lotes.filter((l) => l.risco !== 'ok').slice(0, 6), total: val.lotes.filter((l) => l.risco !== 'ok').length },
       comprar: est.linhas.filter((l) => ['ruptura', 'abaixo', 'comprar'].includes(l.situacao)).sort((a, z) => (z.situacao === 'ruptura') - (a.situacao === 'ruptura') || z.semana - a.semana || (a.cobertura ?? 999) - (z.cobertura ?? 999)), alvoDias: est.alvoDias,
       caixaOntem: cx, margem: mg, quebras: { total_cent: qb.total_cent, porMotivo: qb.porMotivo, porLoja: qb.porLoja }, u: u.nome };
   });

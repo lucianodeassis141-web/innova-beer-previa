@@ -84,6 +84,11 @@ body { background: var(--ground); }
 .panel > header .card-link { white-space: nowrap; }
 .painel-hoje .kpi { text-align: left; background: none; border-top: 0; border-right: 0; border-bottom: 0; font: inherit; color: inherit; }
 .painel-hoje .grafico { padding: 16px var(--card-pad) 12px; }
+.filtro-data { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px var(--card-pad); border-bottom: 1px solid var(--border); }
+.filtro-data .datas { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.filtro-data .input { height: var(--control-height); width: auto; }
+.painel-hoje .filtro-data + .kpis { border-radius: 0; }
+@media (max-width: 860px) { .filtro-data .datas { width: 100%; } .filtro-data .datas .input { flex: 1; } }
 .kpi-label { font-weight: 500; }
 .kpi-value { font-weight: 400; }
 .delta { color: var(--muted); }

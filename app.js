@@ -202,15 +202,32 @@ const legendaCorrida = `<p class="leg-corrida"><span><svg width="4" height="14">
 /* ======================================================================= */
 const TELA = {};
 
+// filtro de data da tela inicial (04/12): um dia (Hoje, Ontem ou a data) ou um período (De e até)
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const diaMais = (s, n) => { const d = new Date(s.slice(0, 10) + 'T12:00'); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const maiuscula = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
 TELA.hoje = async (tela) => {
-  const H = await api('/api/hoje'), R = H.resumo;
+  const qs = new URLSearchParams(location.hash.split('?')[1] || ''), qDe = qs.get('de');
+  const H = await api('/api/hoje' + (qDe ? '?' + new URLSearchParams({ de: qDe, ate: qs.get('ate') || qDe }) : '')), R = H.resumo;
   const sel = R.porLoja.find((x) => x.loja_id === LOJA) || R.porLoja[0];
-  const dif = sel.hoje.total - sel.semanaPassada.total, hora = R.agora.slice(11, 16);
+  const hora = R.agora.slice(11, 16), hojeTxt = R.agora.slice(0, 10), ontem = diaMais(hojeTxt, -1);
+  // o período escolhido: título, contra o que compara e o nome das duas linhas do gráfico
+  const um = R.dias === 1, ds = diaSemana(R.de), dsA = diaSemana(R.comparadoDe);
+  const nomeTitulo = um ? (R.hoje ? `Hoje, ${ds} ${dataBR(R.de)}` : R.de === ontem ? `Ontem, ${ds} ${dataBR(R.de)}` : `${maiuscula(ds)}, ${dataBR(R.de)}`) : `De ${dataBR(R.de)} a ${dataBR(R.ate)}`;
+  const contra = um ? (R.hoje ? `que ${ds} passada até ${hora}` : `que ${dsA} ${dataBR(R.comparadoDe)}`) : R.mes ? `que os mesmos dias de ${MESES[Number(R.comparadoDe.slice(5, 7)) - 1]}` : `que os ${R.dias} dias antes`;
+  const linhaAtual = um ? (R.hoje ? 'hoje' : `${ds} ${dataBR(R.de)}`) : `${dataBR(R.de)} a ${dataBR(R.ate)}`;
+  const linhaAntes = um ? (R.hoje ? `${ds} passada` : `${dsA} ${dataBR(R.comparadoDe)}`) : `${dataBR(R.comparadoDe)} a ${dataBR(R.comparadoAte)}`;
+  const tituloGrafico = (x) => `${um ? 'Vendido no dia, hora a hora' : 'Vendido por dia'} · ${x.loja}`;
+  const atalhos = [['Hoje', hojeTxt, hojeTxt], ['Ontem', ontem, ontem], ['7 dias', diaMais(hojeTxt, -6), hojeTxt], ['30 dias', diaMais(hojeTxt, -29), hojeTxt], ['Este mês', hojeTxt.slice(0, 8) + '01', hojeTxt]];
+  const marcado = atalhos.findIndex(([, de, ate]) => de === R.de && ate === R.ate);
+  const filtro = `<div class="filtro-data"><div class="segmented" role="group" aria-label="Período">${atalhos.map(([n, de, ate], i) => `<button type="button" data-de="${de}" data-ate="${ate}" aria-pressed="${i === marcado}">${n}</button>`).join('')}</div>
+    <div class="datas"><label for="fde">De</label><input class="input" type="date" id="fde" value="${R.de}" max="${hojeTxt}"><label for="fate">até</label><input class="input" type="date" id="fate" value="${R.ate}" max="${hojeTxt}"></div></div>`;
   const val = H.validade, top = val.lotes[0];
   const achado = top ? `No ritmo das últimas 4 semanas, <b>${brl0(val.emRisco_cent)}</b> em produto vence antes de vender. O maior é ${esc(top.nome)} na ${esc(top.loja)}.` : 'Nenhum lote vence antes de vender.';
-  const kpis = R.porLoja.map((x) => { const d = x.hoje.total - x.semanaPassada.total; return `<button type="button" class="kpi" role="tab" aria-selected="${x.loja_id === sel.loja_id}" data-k="${x.loja_id ?? ''}">
-    <span class="kpi-label">${esc(x.loja)}</span><span class="kpi-value num">${brl0(x.hoje.total)}</span>
-    <span class="delta num"><span class="${d >= 0 ? 'up' : 'down'}">${sinal(d / 100, (v) => brl0(v * 100))}</span> que ${diaSemana(R.agora)} passada até ${hora}</span></button>`; }).join('');
+  const kpis = R.porLoja.map((x) => { const d = x.atual.total - x.comparado.total; return `<button type="button" class="kpi" role="tab" aria-selected="${x.loja_id === sel.loja_id}" data-k="${x.loja_id ?? ''}">
+    <span class="kpi-label">${esc(x.loja)}</span><span class="kpi-value num">${brl0(x.atual.total)}</span>
+    <span class="delta num"><span class="${d >= 0 ? 'up' : 'down'}">${sinal(d / 100, (v) => brl0(v * 100))}</span> ${contra}</span></button>`; }).join('');
   const cx = H.caixaOntem.lojas.map((l) => {
     const abertos = l.canais.filter((c) => !c.fechado), dif = l.canais.filter((c) => c.fechado).reduce((s, c) => s + c.fechado.diferenca_cent, 0);
     const txt = abertos.length ? `<span class="pill warn">Falta fechar</span>` : dif ? `<span class="neg num">${sinal(dif / 100, (v) => brl(v * 100))}</span>` : '<span class="pill pos">Bateu</span>';
@@ -224,10 +241,11 @@ TELA.hoje = async (tela) => {
     <span class="sub">${esc(c.loja)} · tem ${nf.format(c.estoque)} · ${c.situacao === 'ruptura' ? '<span class="neg">acabou</span>' : 'cobre ' + cobre(c.cobertura)} · vende ${nf.format(c.semana)} por semana</span></div>`).join('');
   const lotes = LOJA ? val.lotes.filter((l) => l.loja_id === LOJA) : val.lotes;
 
-  tela.innerHTML = titulo(`Hoje, ${diaSemana(R.agora)} ${dataBR(R.agora)}`, achado, '<a class="btn primary" href="#/vender">Nova venda</a>') + `
-  <section class="panel painel-hoje" aria-label="Vendas de hoje">
+  tela.innerHTML = titulo(nomeTitulo, achado, '<a class="btn primary" href="#/vender">Nova venda</a>') + `
+  <section class="panel painel-hoje" aria-label="Vendas do período">
+    ${filtro}
     <div class="kpis entities" role="tablist">${kpis}</div>
-    <div class="grafico"><div class="chart-head"><h3>Vendido no dia, hora a hora · ${esc(sel.loja)}</h3><p class="legenda"><span><i></i>hoje</span><span><i class="antes"></i>${diaSemana(R.agora)} passada</span></p></div><div class="chart" id="gHoje"></div></div>
+    <div class="grafico"><div class="chart-head"><h3>${esc(tituloGrafico(sel))}</h3><p class="legenda"><span><i></i>${esc(linhaAtual)}</span><span><i class="antes"></i>${esc(linhaAntes)}</span></p></div><div class="chart" id="gHoje"></div></div>
   </section>
   <div class="grid mt">
     <section class="panel s7"><header><div><h2>O que vence antes de vender</h2><p>Validade de cada lote contra o ritmo de venda da loja nas últimas 4 semanas</p></div><a class="card-link" href="#/validade">Ver os ${val.total}</a></header>
@@ -239,9 +257,14 @@ TELA.hoje = async (tela) => {
     <section class="panel s4"><header><h2>Quebras em 30 dias</h2><a class="card-link" href="#/quebras">${brl(H.quebras.total_cent)}</a></header><div class="lista">${qb || '<div class="empty">Nenhuma quebra lançada.</div>'}</div></section>
   </div>`;
   $$('.barra span[data-w]', tela).forEach((s) => { s.style.width = s.dataset.w + '%'; });
-  const desenhar = (x) => Charts.line($('#gHoje'), { labels: R.horas, series: [{ name: 'Hoje', values: x.serie.map((v) => (v == null ? null : v / 100)) }, { name: `${diaSemana(R.agora)} passada`, values: x.antes.map((v) => v / 100), colour: getComputedStyle(document.documentElement).getPropertyValue('--chart-muted').trim() }], format: (v) => brl0(v * 100), height: 230 });
+  const desenhar = (x) => Charts.line($('#gHoje'), { labels: R.rotulos, series: [{ name: maiuscula(linhaAtual), values: x.serie.map((v) => (v == null ? null : v / 100)) }, { name: maiuscula(linhaAntes), values: x.antes.map((v) => v / 100), colour: getComputedStyle(document.documentElement).getPropertyValue('--chart-muted').trim() }], format: (v) => brl0(v * 100), height: 230 });
   desenhar(sel);
-  $$('.painel-hoje .kpi', tela).forEach((k) => { k.onclick = () => { $$('.painel-hoje .kpi', tela).forEach((o) => o.setAttribute('aria-selected', String(o === k))); const x = R.porLoja.find((p) => String(p.loja_id ?? '') === k.dataset.k); $('#gHoje').innerHTML = ''; $('.chart-head h3', tela).textContent = `Vendido no dia, hora a hora · ${x.loja}`; desenhar(x); }; });
+  $$('.painel-hoje .kpi', tela).forEach((k) => { k.onclick = () => { $$('.painel-hoje .kpi', tela).forEach((o) => o.setAttribute('aria-selected', String(o === k))); const x = R.porLoja.find((p) => String(p.loja_id ?? '') === k.dataset.k); $('#gHoje').innerHTML = ''; $('.chart-head h3', tela).textContent = tituloGrafico(x); desenhar(x); }; });
+  // filtro: atalho ou De/até; hoje volta para o endereço limpo
+  const irPara = (de, ate) => { if (de > ate) [de, ate] = [ate, de]; location.hash = de === hojeTxt && ate === hojeTxt ? '#/hoje' : '#/hoje?' + new URLSearchParams({ de, ate }); };
+  $$('.filtro-data [data-de]', tela).forEach((b) => { b.onclick = () => irPara(b.dataset.de, b.dataset.ate); });
+  const mudouData = () => { const de = $('#fde').value, ate = $('#fate').value; if (de && ate) irPara(de, ate); };
+  $('#fde').onchange = mudouData; $('#fate').onchange = mudouData;
 };
 
 /* ---------- vender ---------- */
