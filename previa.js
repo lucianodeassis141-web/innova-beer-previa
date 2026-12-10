@@ -6,7 +6,7 @@ import { semear } from './src/semente.js';
 const SQL = await initSqlJs({ locateFile: (f) => 'vendor/' + f });
 const b = abrir(SQL);
 semear(b);
-const { R, quem, soDono, Erro } = criarRotas({ banco: b, nome: 'Giro', demo: true });
+const { R, Erro, executar } = criarRotas({ banco: b, nome: 'Giro', demo: true });
 
 // Os dados de exemplo vão só até a hora em que a página abriu. Aba aberta de um dia para o outro (ou esquecida por horas,
 // computador que dormiu) monta tudo de novo, para hoje ter venda (04/12: a tela mostrava R$ 0 numa aba aberta na véspera).
@@ -31,10 +31,8 @@ async function atender(metodo, url, dados) {
     for (const x of R) {
       if (x.m !== metodo) continue;
       const m = x.re.exec(u0.pathname); if (!m) continue;
-      const u = x.papel === 'livre' ? null : quem(q);
-      if (x.papel !== 'livre' && !u) return json(401, { erro: 'Entre de novo.' });
-      if (x.papel === 'dono') soDono(u);
-      const o = await x.fn({ q, r, d: dados || {}, u, s: u0.searchParams, p: Object.fromEntries(Object.entries(m.groups || {}).map(([k, v]) => [k, Number(v)])) });
+      // o mesmo caminho do servidor: confere o acesso de cada papel e grava o registro de quem fez o quê
+      const o = await executar(x, m, { q, r, d: dados || {}, s: u0.searchParams, metodo });
       if (u0.pathname === '/api/entrar') try { sessionStorage.setItem('giro-login', String(dados.login || '').trim().toLowerCase()); } catch {}
       if (u0.pathname === '/api/sair') try { sessionStorage.removeItem('giro-login'); } catch {}
       if (o && o.csv !== undefined) return { status: 200, corpo: o.csv, tipo: 'text/csv; charset=utf-8', cab };

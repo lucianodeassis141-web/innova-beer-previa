@@ -1,12 +1,17 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-tema="amarelo">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex,nofollow">
 <title>Giro · gestão das lojas</title>
 <link rel="icon" href="marca.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icones/apple-touch-icon.png">
+<meta name="theme-color" content="#ffcc00">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="preload" href="fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/barlow-condensed-800.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="base.css">
@@ -35,7 +40,7 @@
     <p class="marca"><img class="marca-giro" src="marca.svg" alt="" width="26" height="26"><span class="marca-giro">Giro</span><img class="logo-cliente" src="innova-logo.png" alt="Innova Beer" width="132" height="132"></p>
     <h1>Entrar</h1>
     <p class="assinatura-entrada">Sistema Giro das lojas</p>
-    <p class="nota">Demonstração com dados de exemplo. Dono: warley. Gestores: gestor.innova, gestor.lagoa e gestor.formiga. Senha de todos: giro-demo.</p>
+    <p class="nota">Demonstração com dados de exemplo. Dono: warley. Gerentes: gestor.innova, gestor.lagoa e gestor.formiga. Outros acessos: caixa.innova, atendente.innova, entregador.innova e contabilidade. Senha de todos: giro-demo.</p>
     <div class="field"><label for="login">Login</label><input class="input" id="login" name="login" value="warley" autocomplete="username" required></div>
     <div class="field"><label for="senha">Senha</label><input class="input" id="senha" name="senha" type="password" value="giro-demo" autocomplete="current-password" required></div>
     <p class="erro" id="erroEntrada" role="alert"></p>

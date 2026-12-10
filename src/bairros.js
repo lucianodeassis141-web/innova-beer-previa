@@ -9,4 +9,15 @@ export const BAIRROS = [
   ['Grajaú', -20.27814, -45.552], ['Cruzeiro', -20.27814, -45.544], ['Buritis', -20.27814, -45.536], ['Olaria', -20.27814, -45.528],
   ['Eldorado', -20.27143, -45.56], ['Gameleira', -20.26471, -45.544],
 ].map(([nome, lat, lon]) => ({ nome, lat, lon }));
-export const bairro = (nome) => BAIRROS.find((b) => b.nome === nome) || null;
+// Só Arcos tem lista. Lagoa da Prata e Formiga não têm os bairros no OpenStreetMap (busca de 10/12/2026):
+// lá o bairro vem escrito no pedido e o ponto vem do endereço.
+const LISTAS = { Arcos: BAIRROS };
+const semAcento = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+export const bairrosDa = (cidade) => LISTAS[cidade || 'Arcos'] || [];
+export function bairro(nome, cidade) {
+  const n = String(nome ?? '').trim(); if (!n) return null;
+  const lista = LISTAS[cidade || 'Arcos'];
+  if (!lista) return { nome: n.slice(0, 40), lat: null, lon: null };
+  const k = semAcento(n);
+  return lista.find((b) => b.nome === n) || lista.find((b) => semAcento(b.nome) === k) || null;
+}

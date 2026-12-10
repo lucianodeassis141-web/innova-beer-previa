@@ -188,7 +188,7 @@ export function criarAtendimento(b, G) {
     return true;
   }
   const foto = (id, f) => b.faz('update conversas set foto = ? where id = ?', f, Number(id));
-  return { conversa, foto, receber, nossa, anotar, msg, transcrito, listar, contar, abrir, lida, resolver, renomear, mudarLoja, msgNossa, editada, apagada, mudanca };
+  return { conversa, conversaDe, foto, receber, nossa, anotar, msg, transcrito, listar, contar, abrir, lida, resolver, renomear, mudarLoja, msgNossa, editada, apagada, mudanca };
 }
 
 /* ---------- demonstração: o WhatsApp de mentira ---------- */
