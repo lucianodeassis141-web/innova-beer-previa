@@ -746,4 +746,115 @@ ul.pontos { list-style: disc; }
   .topo .segmented button { flex: none; white-space: nowrap; }
 }
 
+/* ---------- frente de caixa (10/12): tela cheia para o monitor do balcão, que o cliente também vê ---------- */
+:root { --pdv-fundo: var(--primary); --pdv-tinta: var(--primary-ink); --pdv-forte: #111111; --pdv-forte-tinta: #ffffff; --pdv-agora: #e8f1f3; --pdv-borda: transparent; --pdv-sombra: 0 2px 0 rgba(0, 0, 0, 0.18); }
+:root[data-tema="amarelo"] { --pdv-fundo: #ffcc00; --pdv-tinta: #111111; --pdv-forte: #111111; --pdv-forte-tinta: #ffcc00; --pdv-agora: #fff3bf; --pdv-borda: #111111; --pdv-sombra: 6px 6px 0 #111111; }
+body.pdv-cheio, body.pdv-cheio .app { background: var(--pdv-fundo); }
+body.pdv-cheio .sidebar, body.pdv-cheio .topo { display: none !important; }
+body.pdv-cheio .app { display: block; }
+body.pdv-cheio .lado { min-height: 100svh; }
+body.pdv-cheio .folha { margin: 0; border: 0; border-radius: 0; padding: 0; background: var(--pdv-fundo); }
+.pdv { display: flex; flex-direction: column; gap: 16px; min-height: 100svh; padding: 16px 20px 18px; color: var(--pdv-tinta); }
+.pdv-topo { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.pdv-logo { width: 52px; height: 52px; border-radius: 50%; flex: none; }
+.pdv-loja { display: flex; flex-direction: column; min-width: 0; }
+.pdv-loja b { font-family: var(--display); font-weight: 800; font-size: 28px; line-height: 1; text-transform: uppercase; letter-spacing: 0.01em; }
+.pdv-loja span { font-size: 15px; font-weight: 600; }
+.pdv-status { margin: 0 0 0 auto; display: inline-flex; align-items: center; gap: 10px; padding: 6px 8px 6px 14px; min-height: 36px; border-radius: 999px; background: var(--pdv-forte); color: var(--pdv-forte-tinta); font-weight: 600; font-size: 15px; }
+.pdv-status:empty { display: none; }
+.pdv-status.alerta { background: var(--negative); color: #fff; }
+.pdv-status .btn { height: 28px; background: #fff; color: #111; border-color: #fff; }
+.pdv-hora { margin: 0; font-family: var(--display); font-weight: 800; font-size: 30px; font-variant-numeric: tabular-nums; }
+.pdv-status:empty + .pdv-hora, .pdv.visor .pdv-hora { margin-left: auto; }
+.pdv-botoes { display: flex; gap: 8px; }
+.pdv-botoes .btn { background: transparent; color: inherit; border: 2px solid currentColor; font-weight: 600; }
+.pdv-botoes .btn:hover { background: var(--pdv-forte); color: var(--pdv-forte-tinta); border-color: var(--pdv-forte); }
+.pdv-corpo { flex: 1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(340px, 2fr); gap: 20px; min-height: 0; }
+.pdv-esq { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.caixote { background: #fff; color: #111; border: 3px solid var(--pdv-borda); border-radius: 14px; box-shadow: var(--pdv-sombra); padding: 14px 22px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cx-rot { font-family: var(--desc); font-weight: 700; font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; color: #4a4a4a; }
+.cx-val { font-family: var(--display); font-weight: 800; line-height: 1.02; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cx-sub { font-size: 17px; font-weight: 600; color: #3d3d3d; min-height: 1.35em; }
+.caixote.produto { flex: 1 1 auto; justify-content: center; min-height: 168px; }
+.caixote.produto .cx-val { font-size: clamp(34px, 3.9vw, 64px); text-transform: uppercase; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pdv-dois { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px; }
+.pdv-dois .cx-val { font-size: clamp(50px, 5.6vw, 100px); white-space: nowrap; }
+.caixote.total { background: var(--pdv-forte); color: var(--pdv-forte-tinta); }
+.caixote.total .cx-rot, .caixote.total .cx-sub { color: inherit; }
+.pdv.fechou .caixote.total { background: var(--positive); color: #fff; }
+.pdv-codigo label { display: block; margin-bottom: 6px; font-family: var(--desc); font-weight: 700; font-size: 14px; letter-spacing: 0.06em; text-transform: uppercase; }
+.pdv-codigo .input { height: 62px; font-family: var(--display); font-weight: 700; font-size: 28px; letter-spacing: 0.02em; background: #fff; color: #111; border: 3px solid #111; border-radius: 10px; }
+.pdv-codigo .input::placeholder { color: #6b6b6b; font-weight: 600; font-size: 22px; }
+.pdv-codigo .btn { height: 62px; padding: 0 18px; background: #fff; color: #111; border: 3px solid #111; font-weight: 700; }
+.pdv-sug { display: grid; gap: 6px; margin-top: 8px; }
+.pdv-sug:empty { display: none; }
+.pdv-sug button { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 8px 16px; background: #fff; color: #111; border: 2px solid #111; border-radius: 10px; font: 600 18px var(--font); text-align: left; cursor: pointer; }
+.pdv-sug button b { font-family: var(--display); font-size: 22px; font-variant-numeric: tabular-nums; }
+.pdv-sug button[aria-selected="true"] { background: var(--pdv-forte); color: var(--pdv-forte-tinta); border-color: var(--pdv-forte); }
+.pdv-nada { margin: 0; font-weight: 600; }
+.pdv-erro { margin: 8px 0 0; }
+.pdv-erro:empty { display: none; }
+.pdv-erro:not(:empty) { display: inline-block; padding: 8px 14px; border-radius: 8px; background: var(--negative); color: #fff; font-weight: 700; font-size: 16px; }
+.pdv-lista { background: #fff; color: #111; border: 3px solid var(--pdv-borda); border-radius: 14px; box-shadow: var(--pdv-sombra); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.pdv-lista > header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 14px 18px; background: var(--pdv-forte); color: var(--pdv-forte-tinta); }
+.pdv-lista h2 { margin: 0; font-family: var(--display); font-weight: 800; font-size: 24px; text-transform: uppercase; letter-spacing: 0.04em; }
+.pdv-lista > header span { font-weight: 600; font-size: 15px; }
+.pdv-lista ol { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; max-height: calc(100svh - 250px); }
+.pdv-lista li { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 18px; border-bottom: 1px dashed #cfcfcf; }
+.pdv-lista li .n { font-family: var(--display); font-weight: 700; font-size: 18px; color: #5c5c5c; font-variant-numeric: tabular-nums; }
+.pdv-lista li .nm { font-weight: 600; font-size: 18px; line-height: 1.25; min-width: 0; }
+.pdv-lista li .nm small { display: block; font-weight: 500; font-size: 15px; color: #4d4d4d; }
+.pdv-lista li b { font-family: var(--display); font-weight: 800; font-size: 24px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pdv-lista li.agora { background: var(--pdv-agora); box-shadow: inset 6px 0 0 var(--pdv-forte); }
+.pdv-lista li.vazio-pdv { display: block; padding: 40px 18px; border: 0; text-align: center; color: #4d4d4d; font-size: 18px; }
+.pdv-lista > footer { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 18px; border-top: 3px solid #111; font-weight: 600; font-size: 18px; }
+.pdv-lista > footer b { font-family: var(--display); font-weight: 800; font-size: 36px; font-variant-numeric: tabular-nums; }
+.pdv-teclas { display: flex; gap: 10px; flex-wrap: wrap; }
+.pdv-teclas button { display: inline-flex; align-items: center; gap: 8px; min-height: 50px; padding: 0 16px; border: 2px solid currentColor; border-radius: 10px; background: transparent; color: inherit; font: 600 17px var(--font); cursor: pointer; }
+.pdv-teclas button:hover { background: rgba(0, 0, 0, 0.08); }
+.pdv-teclas kbd { font: 700 14px var(--desc); padding: 3px 7px; border-radius: 6px; background: var(--pdv-forte); color: var(--pdv-forte-tinta); }
+.pdv-teclas .fechar { margin-left: auto; padding: 0 26px; background: var(--pdv-forte); color: var(--pdv-forte-tinta); border-color: var(--pdv-forte); font-size: 20px; font-weight: 700; }
+.pdv-teclas .fechar:hover { background: var(--pdv-forte); filter: brightness(1.25); }
+.pdv-teclas .fechar kbd { background: var(--pdv-forte-tinta); color: var(--pdv-forte); }
+.pdv-escolha { align-items: center; justify-content: center; text-align: center; gap: 18px; }
+.pdv-escolha h1 { margin: 0; font-family: var(--display); font-weight: 800; font-size: 52px; text-transform: uppercase; }
+.pdv-escolha p { margin: 0; font-size: 20px; font-weight: 600; }
+.pdv-lojas { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.pdv-lojas .btn { min-height: 64px; padding: 0 28px; font-size: 22px; font-weight: 700; background: #fff; color: #111; border: 3px solid #111; box-shadow: var(--pdv-sombra); }
+.pdv-escolha > .btn.ghost { color: inherit; }
+.pdv-tirar { max-height: 50vh; overflow-y: auto; }
+/* visor do cliente: só os caixotes e a lista, maiores */
+.pdv.visor .pdv-corpo { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.pdv.visor .pdv-dois .cx-val { font-size: clamp(56px, 6.4vw, 120px); }
+.pdv.visor .caixote.produto .cx-val { font-size: clamp(40px, 4.8vw, 84px); }
+.pdv.visor .pdv-lista li .nm { font-size: 22px; }
+.pdv.visor .pdv-lista li b { font-size: 28px; }
+@media (max-width: 1100px) {
+  .pdv-corpo { grid-template-columns: minmax(0, 1fr) minmax(300px, 0.9fr); }
+}
+@media (max-width: 860px) {
+  .pdv { padding: 12px 12px 16px; gap: 12px; }
+  .pdv-topo { gap: 10px; }
+  .pdv-logo { width: 40px; height: 40px; }
+  .pdv-loja b { font-size: 22px; }
+  .pdv-hora { font-size: 22px; }
+  .pdv-status { order: 5; margin: 0; width: 100%; justify-content: space-between; }
+  #pdvVisor, #pdvCheia { display: none; }
+  .pdv-corpo, .pdv.visor .pdv-corpo { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .caixote { padding: 10px 14px 12px; }
+  .caixote.produto { min-height: 0; }
+  .caixote.produto .cx-val { font-size: 30px; }
+  .pdv-dois { gap: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .pdv-dois .cx-val, .pdv.visor .pdv-dois .cx-val { font-size: 38px; }
+  .cx-sub { font-size: 14px; }
+  .pdv-codigo .input, .pdv-codigo .btn { height: 54px; }
+  .pdv-codigo .input { font-size: 22px; }
+  .pdv-codigo .input::placeholder { font-size: 16px; }
+  .pdv-lista ol { max-height: none; }
+  .pdv-teclas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pdv-teclas button { justify-content: center; font-size: 15px; padding: 0 10px; }
+  .pdv-teclas .fechar { grid-column: 1 / -1; margin-left: 0; order: -1; }
+  .pdv-escolha h1 { font-size: 36px; }
+}
+
 .montando { padding: 40px 24px; }

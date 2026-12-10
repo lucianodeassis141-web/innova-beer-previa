@@ -38,7 +38,7 @@ TELA.vender = async (tela) => {
   const loja = LOJA || EU.loja_id || BASE.lojas[0].id, pronto = !(!LOJA && !EU.loja_id);
   const vendas = (await api(comLoja('/api/vendas/lista'))).vendas.slice(0, 30);
   if (!BASE.canais[CARRINHO.canal]) CARRINHO.canal = 'balcao';
-  tela.innerHTML = titulo('Vender', `Caixa do balcão e dos pedidos do WhatsApp. O estoque baixa na hora, pelo lote que vence primeiro. ${pronto ? esc(nomeLoja(loja)) : '<b>Escolha a loja no topo para vender.</b>'}`, '<span class="atalhos">F3 cliente · F4 fechar a venda</span>') + `
+  tela.innerHTML = titulo('Vender', `Caixa do balcão e dos pedidos do WhatsApp. O estoque baixa na hora, pelo lote que vence primeiro. ${pronto ? esc(nomeLoja(loja)) : '<b>Escolha a loja no topo para vender.</b>'}`, `<span class="atalhos">F3 cliente · F4 fechar a venda</span>${pode('pdv') ? '<a class="btn" href="#/pdv">Frente de caixa em tela cheia</a>' : ''}`) + `
   <div class="grid">
     <section class="panel s7">
       <div class="linha-form">
@@ -167,6 +167,221 @@ function pagamento(total, cli, ok) {
   $('#pgCupom').onchange = (e) => { $('#campoCpf').hidden = !e.target.checked; };
   f.oninput = conta; conta(); $('#pgRec').focus();
 }
+
+/* ======================================================================= */
+/* Frente de caixa (10/12): tela cheia para o monitor do balcão, que o cliente também vê. Fundo na cor da marca, três
+   caixotes (produto, quantidade, valor total) e, do lado, a lista do que está sendo bipado. Teclado: código e Enter,
+   "6*código" põe seis, F2 quantidade, F3 cliente, F4 fechar, F6 ou Delete tira item, F8 cancela a venda.
+   O visor do cliente (#/pdv?visor=1, num segundo monitor) mostra a mesma coisa, sem os controles. */
+const PDV = { itens: new Map(), ultimo: null, cliente: null, fim: null, estado: null };
+const ATALHO_PDV = {};
+const PDV_CANAL = typeof BroadcastChannel === 'function' ? new BroadcastChannel('giro-pdv') : null;
+const naPdv = () => location.hash.startsWith('#/pdv');
+const ehVisor = () => naPdv() && qs().get('visor') === '1';
+document.addEventListener('keydown', (e) => {
+  if (!naPdv() || ehVisor() || $('#caixa').open) return;
+  const k = { F2: 'qtd', F3: 'cli', F4: 'fechar', F6: 'tirar', F8: 'cancelar' }[e.key];
+  if (k) { e.preventDefault(); ATALHO_PDV[k]?.(); return; }
+  if (e.key === 'Delete' && !$('#pdvCod')?.value) { e.preventDefault(); ATALHO_PDV.tirar?.(); }
+});
+window.addEventListener('hashchange', () => { if (!naPdv()) document.body.classList.remove('pdv-cheio', 'pdv-visor'); });
+$('#caixa').addEventListener('close', () => { if (naPdv()) setTimeout(() => $('#pdvCod')?.focus(), 0); });
+PDV_CANAL?.addEventListener('message', ({ data }) => {
+  if (data?.pedir) { if (naPdv() && !ehVisor() && PDV.estado) PDV_CANAL.postMessage(PDV.estado); return; }
+  if (!ehVisor() || !data) return;
+  PDV.estado = data; const t = $('#tela'); if ($('.pdv', t)) pintarPdv(t, data);
+});
+// bipe curto quando o produto entra, grave quando o código não existe (o leitor USB às vezes não apita)
+const BIPE = {};
+function bipe(ok = true) {
+  try {
+    const c = (BIPE.ctx ||= new AudioContext()), o = c.createOscillator(), g = c.createGain(), t0 = c.currentTime, dur = ok ? 0.09 : 0.3;
+    o.type = ok ? 'sine' : 'square'; o.frequency.value = ok ? 1760 : 220;
+    g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(ok ? 0.12 : 0.06, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g).connect(c.destination); o.start(t0); o.stop(t0 + dur + 0.02);
+  } catch {}
+}
+const semAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const acharProd = (txt) => { const w = semAcento(txt).split(/\s+/).filter(Boolean); return w.length ? BASE.produtos.filter((p) => { const n = semAcento(p.nome); return w.every((x) => n.includes(x)); }).slice(0, 8) : []; };
+const lerCodigo = (txt) => { const m = String(txt).match(/^(\d{1,4})\s*[*xX]\s*(.+)$/); return m ? { q: Number(m[1]), c: m[2].trim() } : { q: 1, c: String(txt).trim() }; };
+const pdvEstado = (loja) => ({
+  loja, logo: $('#menu .logo-cliente')?.getAttribute('src') || '',
+  itens: [...PDV.itens].map(([id, q]) => { const p = prod(id); return { id, nome: p?.nome || 'Produto', preco: p?.preco_agora || 0, q, promo: !!p?.promo }; }),
+  ultimo: PDV.ultimo, cliente: PDV.cliente ? { nome: PDV.cliente.nome || foneTxt(PDV.cliente.fone), cashback_cent: PDV.cliente.cashback_cent || 0 } : null, fim: PDV.fim,
+});
+const pdvHtml = (E, visor) => `<div class="pdv${visor ? ' visor' : ''}">
+  <header class="pdv-topo">
+    ${E.logo ? `<img class="pdv-logo" src="${esc(E.logo)}" alt="" width="52" height="52">` : ''}
+    <div class="pdv-loja"><b id="pdvLoja">${esc(E.loja || 'Frente de caixa')}</b><span>${visor ? 'Confira os produtos da sua compra' : `Caixa: ${esc(EU.nome)}`}</span></div>
+    ${visor ? '' : '<p class="pdv-status" id="pdvStatus"></p>'}
+    <p class="pdv-hora" id="pdvHora"></p>
+    ${visor ? '' : '<div class="pdv-botoes"><button type="button" class="btn" id="pdvVisor">Visor do cliente</button><button type="button" class="btn" id="pdvCheia">Tela cheia</button><a class="btn" href="#/vender">Sair</a></div>'}
+  </header>
+  <div class="pdv-corpo">
+    <section class="pdv-esq" aria-label="Produto da vez">
+      <div class="caixote produto"><span class="cx-rot">Produto</span><b class="cx-val" id="cxNome"></b><span class="cx-sub" id="cxPreco"></span></div>
+      <div class="pdv-dois">
+        <div class="caixote"><span class="cx-rot">Quantidade</span><b class="cx-val" id="cxQ"></b><span class="cx-sub" id="cxQsub"></span></div>
+        <div class="caixote total"><span class="cx-rot" id="cxTrot">Valor total</span><b class="cx-val" id="cxT" aria-live="polite"></b><span class="cx-sub" id="cxTsub"></span></div>
+      </div>
+      ${visor ? '' : `<div class="pdv-codigo">
+        <label for="pdvCod">Código de barras ou nome do produto</label>
+        <div class="com-botao"><input class="input" id="pdvCod" autocomplete="off" spellcheck="false" placeholder="Bipe ou digite. 6*código põe seis."><button type="button" class="btn" id="pdvCam">Câmera</button></div>
+        <div class="pdv-sug" id="pdvSug" role="listbox" aria-label="Produtos achados"></div>
+        <p class="pdv-erro" id="pdvErro" role="alert"></p>
+      </div>`}
+    </section>
+    <section class="pdv-lista" aria-label="Itens da venda">
+      <header><h2>Itens da venda</h2><span id="pdvCli"></span></header>
+      <ol id="pdvItens"></ol>
+      <footer><span id="pdvN"></span><b id="pdvSub"></b></footer>
+    </section>
+  </div>
+  ${visor ? '' : `<footer class="pdv-teclas">
+    <button type="button" data-k="qtd"><kbd>F2</kbd> Quantidade</button><button type="button" data-k="cli"><kbd>F3</kbd> Cliente</button><button type="button" data-k="tirar"><kbd>F6</kbd> Tirar item</button><button type="button" data-k="cancelar"><kbd>F8</kbd> Cancelar venda</button><button type="button" data-k="fechar" class="fechar"><kbd>F4</kbd> Fechar venda</button>
+  </footer>`}
+</div>`;
+function pintarPdv(raiz, E) {
+  const q = (s) => $(s, raiz), itens = E.itens || [], tot = itens.reduce((s, i) => s + i.preco * i.q, 0), n = itens.reduce((s, i) => s + i.q, 0);
+  const u = itens.find((i) => i.id === E.ultimo) || itens[itens.length - 1], fim = !u && E.fim;
+  let v = ['Caixa livre', 'Pode passar o próximo', '0', '', 'Valor total', brl(0), ''];
+  if (u) v = [u.nome, `${brl(u.preco)} cada${u.promo ? ' · promoção' : ''}`, nf.format(u.q), `${brl(u.preco * u.q)} neste item`, 'Valor total', brl(tot), plural(n, 'item', 'itens')];
+  else if (fim) v = ['Venda fechada', E.fim.cashback ? `Ganhou ${brl(E.fim.cashback)} de cashback` : 'Obrigado e volte sempre', nf.format(E.fim.n), E.fim.n === 1 ? 'item' : 'itens',
+    E.fim.troco ? 'Troco' : 'Total pago', brl(E.fim.troco || E.fim.total), E.fim.troco ? `Total ${brl(E.fim.total)}` : ''];
+  ['#cxNome', '#cxPreco', '#cxQ', '#cxQsub', '#cxTrot', '#cxT', '#cxTsub'].forEach((s, i) => { q(s).textContent = v[i]; });
+  q('.pdv').classList.toggle('fechou', !!fim);
+  q('#pdvLoja').textContent = E.loja || 'Frente de caixa';
+  q('#pdvCli').textContent = E.cliente ? `Cliente: ${E.cliente.nome}${E.cliente.cashback_cent ? ` · cashback ${brl(E.cliente.cashback_cent)}` : ''}` : '';
+  q('#pdvItens').innerHTML = itens.map((i, k) => `<li${i === u ? ' class="agora"' : ''}><span class="n">${k + 1}</span><span class="nm">${esc(i.nome)}<small>${nf.format(i.q)} × ${brl(i.preco)}${i.promo ? ' · promoção' : ''}</small></span><b>${brl(i.preco * i.q)}</b></li>`).join('')
+    || `<li class="vazio-pdv">${fim ? 'Venda fechada. Pode passar o próximo.' : 'Os produtos aparecem aqui conforme são bipados.'}</li>`;
+  q('#pdvN').textContent = n ? plural(n, 'item', 'itens') : 'Nenhum item';
+  q('#pdvSub').textContent = brl(tot);
+  q('#pdvItens .agora')?.scrollIntoView({ block: 'nearest' });
+}
+TELA.pdv = async (tela) => {
+  const visor = ehVisor(), loja = lojaAtual();
+  document.body.classList.add('pdv-cheio'); document.body.classList.toggle('pdv-visor', visor);
+  const relogio = () => { const el = $('#pdvHora', tela); if (!el?.isConnected) return clearInterval(TELA.pdv.t); el.textContent = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
+  clearInterval(TELA.pdv.t); TELA.pdv.t = setInterval(relogio, 10e3);
+  if (visor) {
+    const E = PDV.estado || { loja: '', logo: $('#menu .logo-cliente')?.getAttribute('src') || '', itens: [] };
+    tela.innerHTML = pdvHtml(E, true); pintarPdv(tela, E); relogio(); PDV_CANAL?.postMessage({ pedir: 1 });
+    return;
+  }
+  if (!loja) {
+    tela.innerHTML = `<div class="pdv pdv-escolha"><h1>Frente de caixa</h1><p>Em qual loja fica este caixa?</p><div class="pdv-lojas">${BASE.lojas.map((l) => `<button type="button" class="btn" data-pl="${l.id}">${esc(l.nome)}</button>`).join('')}</div><a class="btn ghost" href="#/hoje">Voltar</a></div>`;
+    $('.pdv-lojas', tela).onclick = (e) => { const b = e.target.closest('[data-pl]'); if (b) $(`#lojas [data-loja="${b.dataset.pl}"]`)?.click(); };
+    return;
+  }
+  const nomeL = nomeLoja(loja), Gv = await api(`/api/gaveta?loja=${loja}`).catch(() => null);
+  if (PDV.fim && Date.now() - PDV.fim.em > 120e3) PDV.fim = null;
+  tela.innerHTML = pdvHtml(pdvEstado(nomeL), false); relogio();
+  const cod = $('#pdvCod', tela), sug = $('#pdvSug', tela), erroEl = $('#pdvErro', tela);
+  const erro = (m) => { erroEl.textContent = m; if (m) bipe(false); };
+  const pintar = () => { PDV.estado = pdvEstado(nomeL); pintarPdv(tela, PDV.estado); PDV_CANAL?.postMessage(PDV.estado); };
+  const status = (g) => {
+    const el = $('#pdvStatus', tela); if (!el) return;
+    el.className = 'pdv-status' + (g && !g.aberta ? ' alerta' : '');
+    el.innerHTML = !g ? '' : !g.aberta ? 'Caixa não aberto hoje <button type="button" class="btn" id="pdvAbrir">Abrir o caixa</button>' : g.fechada ? 'Caixa de hoje já fechado' : `Caixa aberto · troco ${brl(g.troco_cent)}`;
+    const b = $('#pdvAbrir', tela); if (b) b.onclick = () => dialogo(`<h2 id="caixaTitulo">Abrir o caixa</h2><p class="lead">Conte o troco que está na gaveta. Daí para a frente o Giro soma cada venda por forma de pagamento.</p><div class="field"><label for="pdvTroco">Troco na gaveta (R$)</label><input class="input" id="pdvTroco" name="troco" inputmode="decimal" placeholder="150,00" required></div>`,
+      async (v) => { status(await api('/api/gaveta/abrir', { loja, troco: v.troco })); avisar('Caixa aberto.'); });
+  };
+  status(Gv);
+  // pôr ou tirar quantidade; o último mexido fica nos caixotes e marcado na lista
+  const por = (id, q, somar = true) => {
+    id = Number(id); const v = Math.max(0, Math.min(2000, (somar ? PDV.itens.get(id) || 0 : 0) + q));
+    PDV.fim = null;
+    if (v) { PDV.itens.set(id, v); PDV.ultimo = id; } else { PDV.itens.delete(id); if (PDV.ultimo === id) PDV.ultimo = [...PDV.itens.keys()].pop() ?? null; }
+    pintar();
+  };
+  const sugerir = () => {
+    const { c } = lerCodigo(cod.value), L = /\D/.test(c) && c.length >= 2 ? acharProd(c) : [];
+    sug.innerHTML = L.map((p, i) => `<button type="button" role="option" data-p="${p.id}" aria-selected="${i === 0}"><span>${esc(p.nome)}</span><b>${brl(p.preco_agora)}</b></button>`).join('')
+      || (/\D/.test(c) && c.length >= 2 ? '<p class="pdv-nada">Nenhum produto com esse nome.</p>' : '');
+  };
+  const entrar = (escolhido) => {
+    const { q, c } = lerCodigo(cod.value);
+    if (!c && !escolhido) return;
+    let p = escolhido ? prod(escolhido) : BASE.produtos.find((x) => x.ean === c || x.sku.toLowerCase() === c.toLowerCase());
+    if (!p) { const s = $('[aria-selected="true"]', sug); if (s) p = prod(s.dataset.p); }
+    if (!p) return erro(/^\d{6,}$/.test(c) ? `O código ${c} não está em nenhum produto. Cadastre em Cadastros.` : 'Escolha o produto na lista ou bipe o código.');
+    if (q < 1 || q > 2000) return erro('Quantidade entre 1 e 2000.');
+    erro(''); por(p.id, q); bipe(); cod.value = ''; sugerir(); cod.focus();
+  };
+  cod.oninput = () => { erroEl.textContent = ''; sugerir(); };
+  cod.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); entrar(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); cod.value = ''; sugerir(); erroEl.textContent = ''; return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const B = $$('[data-p]', sug); if (!B.length) return; e.preventDefault();
+      const i = B.findIndex((b) => b.getAttribute('aria-selected') === 'true'), j = (i + (e.key === 'ArrowDown' ? 1 : -1) + B.length) % B.length;
+      B.forEach((b, k) => b.setAttribute('aria-selected', String(k === j)));
+    }
+  };
+  sug.onclick = (e) => { const b = e.target.closest('[data-p]'); if (b) entrar(b.dataset.p); };
+  $('#pdvCam', tela).onclick = async () => { const c = await escanear(); if (!c) return; cod.value = (cod.value.match(/^\d{1,4}\s*[*xX]\s*/)?.[0] || '') + c; entrar(); };
+  // o campo do código fica sempre pronto para o leitor
+  cod.onblur = () => setTimeout(() => { if (cod.isConnected && !$('#caixa').open && (document.activeElement === document.body || !document.activeElement)) cod.focus(); }, 60);
+  tela.addEventListener('click', (e) => { if (!e.target.closest('button, a, input, select, textarea, label')) cod.focus(); });
+  $('#pdvVisor', tela).onclick = () => { window.open(location.href.split('#')[0] + '#/pdv?visor=1', 'giro-visor', 'popup,width=1280,height=800'); };
+  $('#pdvCheia', tela).onclick = () => { if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => avisar('O navegador não deixou abrir em tela cheia. Aperte F11.', true)); };
+  $('.pdv-teclas', tela).onclick = (e) => { const b = e.target.closest('[data-k]'); if (b) ATALHO_PDV[b.dataset.k]?.(); };
+  const ultimoItem = () => (PDV.itens.has(PDV.ultimo) ? PDV.ultimo : [...PDV.itens.keys()].pop());
+  ATALHO_PDV.qtd = () => {
+    const id = ultimoItem(); if (!id) return erro('Bipe um produto primeiro.');
+    dialogo(`<h2 id="caixaTitulo">Quantidade</h2><p class="lead">${esc(prod(id)?.nome || '')}</p><div class="field"><label for="pdvQ">Quantas unidades</label><input class="input" id="pdvQ" name="q" inputmode="numeric" value="${PDV.itens.get(id)}" required></div><p class="hint">Zero tira o produto da venda.</p>`,
+      async (v) => { const n = parseInt(v.q, 10); if (!(n >= 0 && n <= 2000)) throw new Error('Quantidade entre 0 e 2000.'); por(id, n, false); });
+    $('#pdvQ').select();
+  };
+  ATALHO_PDV.tirar = () => {
+    if (!PDV.itens.size) return erro('A venda não tem item para tirar.');
+    const id0 = ultimoItem();
+    dialogo(`<h2 id="caixaTitulo">Tirar item</h2><div class="escolha pdv-tirar">${[...PDV.itens].map(([id, q], k) => `<label class="opcao"><input type="radio" name="item" value="${id}" ${id === id0 ? 'checked' : ''} required><span><b>${k + 1}. ${esc(prod(id)?.nome || '')}</b><small>${nf.format(q)} × ${brl(prod(id)?.preco_agora || 0)}</small></span></label>`).join('')}</div>
+      <div class="field mt"><label for="pdvTq">Quantas tirar</label><input class="input" id="pdvTq" name="q" inputmode="numeric" placeholder="Todas"></div>`,
+    async (v) => { const id = Number(v.item), tem = PDV.itens.get(id) || 0, n = v.q ? parseInt(v.q, 10) : tem; if (!(n >= 1)) throw new Error('Coloque quantas tirar, ou deixe em branco para tirar todas.'); por(id, -Math.min(n, tem)); });
+  };
+  ATALHO_PDV.cancelar = () => {
+    if (!PDV.itens.size) return erro('Não tem venda aberta para cancelar.');
+    dialogo(`<h2 id="caixaTitulo">Cancelar a venda</h2><p class="lead">Os ${plural([...PDV.itens.values()].reduce((s, q) => s + q, 0), 'item sai', 'itens saem')} da tela e nada é gravado. O estoque não muda.</p>`,
+      async () => { PDV.itens.clear(); PDV.ultimo = null; PDV.cliente = null; PDV.fim = null; pintar(); avisar('Venda cancelada.'); });
+  };
+  ATALHO_PDV.cli = () => {
+    const c0 = PDV.cliente;
+    dialogo(`<h2 id="caixaTitulo">Cliente</h2><p class="lead">Com o telefone, a venda entra em Clientes${BASE.cashback ? ` e o cliente ganha ${nf1.format(BASE.cashback)}% de cashback` : ''}. O aniversário vira a mensagem do dia.</p>
+      <div class="linha-form"><div class="field"><label for="pcF">Telefone (WhatsApp)</label><input class="input" id="pcF" name="fone" inputmode="tel" required autocomplete="off" value="${esc(c0?.fone || '')}"></div><div class="field"><label for="pcN">Nome</label><input class="input" id="pcN" name="nome" maxlength="60" autocomplete="off" value="${esc(c0?.nome || '')}"></div></div>
+      <div class="linha-form"><div class="field"><label for="pcD">Aniversário (dia/mês)</label><input class="input" id="pcD" name="nascimento" placeholder="15/08" maxlength="10" inputmode="numeric"></div></div>
+      <label class="chk"><input type="checkbox" name="aceita_promo" id="pcP" ${c0 && !c0.aceita_promo ? '' : 'checked'}> <span>Aceita receber promoção pelo WhatsApp</span></label>
+      <div id="pcAchado" class="mt"></div>${c0 ? '<button type="button" class="btn ghost mt" id="pcTirar">Tirar o cliente da venda</button>' : ''}`,
+    async (v) => {
+      const f = String(v.fone).replace(/\D/g, ''); if (f.length < 10) throw new Error('Telefone com DDD e número.');
+      let { cliente } = await api('/api/clientes/fone?fone=' + f);
+      const mudou = !cliente || (v.nome.trim() && v.nome.trim() !== (cliente.nome || '')) || v.nascimento.trim() || !!v.aceita_promo !== !!cliente.aceita_promo;
+      if (mudou) { const r = await api('/api/clientes/rapido', { fone: f, nome: v.nome, nascimento: v.nascimento, aceita_promo: !!v.aceita_promo, loja }); ({ cliente } = await api('/api/clientes/fone?fone=' + f)); avisar(r.novo ? 'Cliente cadastrado.' : 'Cadastro do cliente atualizado.'); }
+      PDV.cliente = cliente; pintar();
+    });
+    const achar = async () => {
+      const f = $('#pcF').value.replace(/\D/g, ''), box = $('#pcAchado'); if (f.length < 10) { box.innerHTML = ''; return; }
+      try { const { cliente: c } = await api('/api/clientes/fone?fone=' + f);
+        box.innerHTML = c ? `<div class="cli-achado"><b>${esc(c.nome || 'Sem nome')}</b><span>${foneTxt(c.fone)}${c.bairro ? ' · ' + esc(c.bairro) : ''}</span>${c.cashback_cent ? `<span class="pos">Cashback para usar: <b>${brl(c.cashback_cent)}</b></span>` : ''}</div>` : '<p class="hint">Telefone novo: coloque o nome e confirme para cadastrar.</p>';
+        if (c && !$('#pcN').value) $('#pcN').value = c.nome || ''; if (c) $('#pcP').checked = !!c.aceita_promo; } catch {}
+    };
+    $('#pcF').oninput = achar; achar(); $('#pcF').focus();
+    const t = $('#pcTirar'); if (t) t.onclick = () => { PDV.cliente = null; $('#caixa').close(); pintar(); };
+  };
+  ATALHO_PDV.fechar = () => {
+    if (!PDV.itens.size) return erro('Bipe pelo menos um produto.');
+    const n = [...PDV.itens.values()].reduce((s, q) => s + q, 0), cli = PDV.cliente;
+    const corpo = { loja, canal: 'balcao', ref: '', fone: cli?.fone || '', nome: cli?.nome || '', itens: [...PDV.itens].map(([produto_id, qtd]) => ({ produto_id, qtd })) };
+    pagamento(pdvTotal(), cli, async (pg) => {
+      const r = await api('/api/vendas', { ...corpo, ...pg.corpo });
+      if (pg.cpf != null) await api(`/api/vendas/${r.id}/cupom`, { cpf: pg.cpf }).catch((e) => avisar('A venda fechou, mas o cupom não foi pedido: ' + e.message, true));
+      PDV.fim = { total: r.total_cent, troco: pg.troco || 0, cashback: r.cashback_cent || 0, n, em: Date.now() };
+      PDV.itens.clear(); PDV.ultimo = null; PDV.cliente = null; pintar(); // o caixote mostra o troco: sem aviso por cima dos botões
+    });
+  };
+  pintar(); cod.focus();
+};
+const pdvTotal = () => [...PDV.itens].reduce((s, [id, q]) => s + (prod(id)?.preco_agora || 0) * q, 0);
 
 /* ======================================================================= */
 /* Caixa: a gaveta do balcão (troco, sangria, despesa, suprimento, fechamento por forma), o acerto dos entregadores

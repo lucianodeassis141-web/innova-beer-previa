@@ -34,7 +34,8 @@ const nomeUC = (p, n = 1) => { const u = (BASE.unidades || {})[p?.unidade_compra
 
 /* ---------- acessos (10/12): cada papel vê só as telas dele; o servidor manda a lista ---------- */
 let TELAS_OK = [], PAPEIS = {}, SOBRE_PAPEL = {};
-const pode = (id) => TELAS_OK === 'todas' || (Array.isArray(TELAS_OK) && TELAS_OK.includes(id));
+// a frente de caixa (tela cheia, 10/12) é a mesma permissão do Vender
+const pode = (id) => { if (id === 'pdv') id = 'vender'; return TELAS_OK === 'todas' || (Array.isArray(TELAS_OK) && TELAS_OK.includes(id)); };
 const INICIO = { dono: 'hoje', gerente: 'pedidos', caixa: 'vender', atendente: 'pedidos', entregador: 'entregas', contabil: 'contabil' };
 const inicio = () => (EU && pode(INICIO[EU.papel]) ? INICIO[EU.papel] : TELAS_OK === 'todas' ? 'hoje' : TELAS_OK[0] || 'pedidos');
 
@@ -107,7 +108,7 @@ $('#sair').addEventListener('click', async () => { await api('/api/sair', {}).ca
 $('#abrirMenu').addEventListener('click', () => { const m = $('#menu'), on = !m.classList.contains('open'); m.classList.toggle('open', on); $('#abrirMenu').setAttribute('aria-expanded', on); });
 
 const TELAS = [
-  ['Dia a dia', [['hoje', 'Hoje'], ['pedidos', 'Pedidos'], ['entregas', 'Entregas'], ['atendimento', 'Atendimento'], ['vender', 'Vender'], ['vendas', 'Vendas e devoluções'], ['caixa', 'Caixa'], ['cupons', 'Cupons fiscais']]],
+  ['Dia a dia', [['hoje', 'Hoje'], ['pedidos', 'Pedidos'], ['entregas', 'Entregas'], ['atendimento', 'Atendimento'], ['vender', 'Vender'], ['pdv', 'Frente de caixa'], ['vendas', 'Vendas e devoluções'], ['caixa', 'Caixa'], ['cupons', 'Cupons fiscais']]],
   ['Dinheiro', [['lucro', 'Faturamento e lucro'], ['relatorios', 'Relatórios'], ['precos', 'Preços e margem'], ['contabil', 'Contabilidade']]],
   ['Estoque', [['estoque', 'Estoque'], ['compras', 'Compras e notas'], ['validade', 'Validade'], ['inventario', 'Inventário'], ['quebras', 'Quebras']]],
   ['Zé Delivery', [['ze', 'Margem e indicadores']]],
@@ -297,7 +298,7 @@ TELA.hoje = async (tela) => {
     const txt = abertos.length ? `<span class="pill warn">Falta fechar</span>` : dif ? `<span class="neg num">${sinal(dif / 100, (v) => brl(v * 100))}</span>` : '<span class="pill pos">Bateu</span>';
     return `<div class="item"><span>${esc(l.loja)}</span><span class="n">${txt}</span><span class="sub">${abertos.length ? abertos.map((c) => c.nome).join(', ') + ' sem fechamento' : dif ? esc(cs.find((c) => c.fechado?.diferenca_cent)?.fechado.obs || '') : 'Repasse do Zé e do iFood conferido'}</span></div>`;
   }).join('');
-  const mg = H.margem.slice(0, 3).map((m) => `<div class="item"><span>${esc(m.nome)}</span><span class="n num">${pct(m.margemAntes)} → <b class="neg">${pct(m.margem)}</b><small>${brl0(m.perdaSemana_cent)} a menos por semana</small></span><span class="sub">custo ${brl(m.custoAntes_cent)} → ${brl(m.custo_cent)} · preço ${brl(m.preco_cent)}</span></div>`).join('');
+  const mg = H.margem.slice(0, 3).map((m) => `<div class="item"><span>${esc(m.nome)}</span><span class="n num">${pct(m.margemAntes)} → <b class="neg">${pct(m.margem)}</b><small>${brl0(m.perdaSemana_cent)} a menos por semana</small></span><span class="sub">vende <b>${nf.format(m.semana)}</b> por semana · custo ${brl(m.custoAntes_cent)} → ${brl(m.custo_cent)} · preço ${brl(m.preco_cent)}</span></div>`).join('');
   const maxQ = Math.max(1, ...H.quebras.porMotivo.map((x) => x.valor_cent));
   const qb = H.quebras.porMotivo.map((x) => `<div class="item"><span>${esc(x.nome)}</span><span class="n num">${brl(x.valor_cent)}</span><span class="sub barra" aria-hidden="true"><span data-w="${Math.round((x.valor_cent / maxQ) * 100)}"></span></span></div>`).join('');
   const comprar = (LOJA ? H.comprar.filter((c) => c.loja_id === LOJA) : H.comprar).slice(0, 6);
